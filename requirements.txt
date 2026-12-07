@@ -1,0 +1,4 @@
+# Stardown Python Dependencies
+python-telegram-bot>=21.6,<23.0
+python-dotenv>=1.0.1
+yt-dlp @ git+https://github.com/yt-dlp/yt-dlp.git

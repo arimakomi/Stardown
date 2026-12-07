@@ -156,13 +156,19 @@ collect_telegram_prerequisites() {
   info "گام ۳ از ۴ — دریافت پیش‌نیازهای تلگرام (Telegram Prerequisites)"
   echo "  راهنما: توکن بات را از @BotFather و آیدی عددی خود را از @userinfobot بگیرید."
 
+  read -r -p "پروکسی HTTP/SOCKS5 (اختیاری، مثلاً socks5://127.0.0.1:1080 - خالی بگذارید اگر نیاز نیست): " proxy_url </dev/tty || true
+  local curl_proxy_args=()
+  if [[ -n "\${proxy_url:-}" ]]; then
+    curl_proxy_args=(--proxy "\${proxy_url}")
+  fi
+
   local bot_token=""
   while true; do
     read -r -p "توکن بات تلگرام (BOT_TOKEN): " bot_token </dev/tty
     if [[ "\${bot_token}" =~ ^[0-9]{7,12}:[A-Za-z0-9_-]{30,60}$ ]]; then
       info "در حال اعتبارسنجی توکن با API تلگرام..."
       local verify_json
-      verify_json=$(curl -fsSL "https://api.telegram.org/bot\${bot_token}/getMe" 2>/dev/null || true)
+      verify_json=$(curl -fsSL --max-time 12 "\${curl_proxy_args[@]}" "https://api.telegram.org/bot\${bot_token}/getMe" 2>/dev/null || true)
       if echo "\${verify_json}" | grep -q '"ok":true'; then
         local bot_username
         bot_username=$(echo "\${verify_json}" | jq -r '.result.username // "stardown_bot"')
@@ -180,16 +186,19 @@ collect_telegram_prerequisites() {
 
   read -r -p "آیدی عددی ادمین‌ها (با کاما جدا کنید، مثلاً 123456789): " admin_ids </dev/tty || true
   read -r -p "کانال عضویت اجباری (اختیاری، مثلاً @mychannel - خالی بگذارید اگر نمی‌خواهید): " force_channel </dev/tty || true
-  read -r -p "پروکسی HTTP/SOCKS5 (اختیاری، مثلاً socks5://127.0.0.1:1080): " proxy_url </dev/tty || true
 
   local api_mode="${config.botApiMode}"
   local local_api_url=""
+  local tg_api_id=""
+  local tg_api_hash=""
   local max_file_mb="${maxMb}"
 
   read -r -p "آیا می‌خواهید حالت فایل تا ۲ گیگابایت (Local Bot API) را فعال کنید؟ (y/N): " enable_local </dev/tty || true
   if [[ "\${enable_local:-n}" =~ ^[Yy]$ ]]; then
     api_mode="local_api"
     max_file_mb="2000"
+    read -r -p "TELEGRAM_API_ID (از my.telegram.org): " tg_api_id </dev/tty || true
+    read -r -p "TELEGRAM_API_HASH (از my.telegram.org): " tg_api_hash </dev/tty || true
     read -r -p "آدرس سرور Local Bot API [http://127.0.0.1:8081/bot]: " local_api_url </dev/tty || true
     [[ -z "\${local_api_url}" ]] && local_api_url="http://127.0.0.1:8081/bot"
   fi
@@ -206,6 +215,8 @@ ACCESS_POLICY=${config.accessPolicy}
 FORCE_JOIN_CHANNEL=\${force_channel}
 BOT_API_MODE=\${api_mode}
 LOCAL_BOT_API_URL=\${local_api_url}
+TELEGRAM_API_ID=\${tg_api_id}
+TELEGRAM_API_HASH=\${tg_api_hash}
 MAX_FILE_SIZE_MB=\${max_file_mb}
 DEFAULT_QUALITY=${config.defaultQuality}
 AUDIO_FORMAT=${config.audioFormat}

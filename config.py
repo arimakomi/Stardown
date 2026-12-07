@@ -1,0 +1,68 @@
+"""Typed configuration loader for Stardown Telegram Bot."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from dotenv import load_dotenv
+
+load_dotenv()
+
+
+def _parse_int_set(raw: str) -> set[int]:
+    result: set[int] = set()
+    for part in raw.split(","):
+        cleaned = part.strip()
+        if cleaned.isdigit():
+            result.add(int(cleaned))
+    return result
+
+
+@dataclass(slots=True)
+class Settings:
+    bot_name: str = "stardown"
+    bot_token: str = ""
+    admin_ids: set[int] = field(default_factory=set)
+    allowed_ids: set[int] = field(default_factory=set)
+    access_policy: str = "public"
+    force_join_channel: str = ""
+    bot_api_mode: str = "standard"
+    local_bot_api_url: str = ""
+    max_file_size_mb: int = 50
+    default_quality: str = "1080"
+    audio_format: str = "mp3"
+    max_concurrent_downloads: int = 3
+    proxy_url: str = ""
+    cookies_file: Path = Path("data/cookies.txt")
+    download_dir: Path = Path("downloads")
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        token = os.getenv("BOT_TOKEN", "").strip()
+        if not token:
+            raise RuntimeError("BOT_TOKEN is required. Run 'stardown config' or set .env.")
+
+        download_dir = Path(os.getenv("DOWNLOAD_DIR", "downloads")).resolve()
+        download_dir.mkdir(parents=True, exist_ok=True)
+
+        cookies_file = Path(os.getenv("COOKIES_FILE", "data/cookies.txt")).resolve()
+        cookies_file.parent.mkdir(parents=True, exist_ok=True)
+
+        return cls(
+            bot_name=os.getenv("BOT_NAME", "stardown").strip() or "stardown",
+            bot_token=token,
+            admin_ids=_parse_int_set(os.getenv("ADMIN_IDS", "")),
+            allowed_ids=_parse_int_set(os.getenv("ALLOWED_IDS", "")),
+            access_policy=os.getenv("ACCESS_POLICY", "public").strip().lower(),
+            force_join_channel=os.getenv("FORCE_JOIN_CHANNEL", "").strip(),
+            bot_api_mode=os.getenv("BOT_API_MODE", "standard").strip().lower(),
+            local_bot_api_url=os.getenv("LOCAL_BOT_API_URL", "").strip(),
+            max_file_size_mb=int(os.getenv("MAX_FILE_SIZE_MB", "50")),
+            default_quality=os.getenv("DEFAULT_QUALITY", "1080").strip(),
+            audio_format=os.getenv("AUDIO_FORMAT", "mp3").strip().lower(),
+            max_concurrent_downloads=max(1, int(os.getenv("MAX_CONCURRENT_DOWNLOADS", "3"))),
+            proxy_url=os.getenv("PROXY_URL", "").strip(),
+            cookies_file=cookies_file,
+            download_dir=download_dir,
+        )

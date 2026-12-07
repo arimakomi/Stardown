@@ -1,0 +1,10 @@
+services:
+  stardown:
+    build: .
+    container_name: stardown-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+      - ./downloads:/app/downloads

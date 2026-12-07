@@ -144,3 +144,39 @@ test('all generated bash scripts and python modules pass real syntax validation'
     }
   }
 });
+
+test('workspace root contains ready-to-push Stardown files for arimakomi/Stardown', async () => {
+  const fs = await import('node:fs');
+  assert.equal(
+    buildInstallCommand(DEFAULT_STARDOWN_CONFIG),
+    'bash <(curl -fsSL https://raw.githubusercontent.com/arimakomi/Stardown/main/install.sh)'
+  );
+
+  const requiredRootFiles = [
+    'install.sh',
+    'publish-github.sh',
+    'bot.py',
+    'downloader.py',
+    'config.py',
+    'requirements.txt',
+    '.env.example',
+    'Dockerfile',
+    'docker-compose.yml',
+    'README.md',
+  ];
+
+  for (const file of requiredRootFiles) {
+    assert.equal(fs.existsSync(file), true, `Missing root file: ${file}`);
+  }
+
+  const installContent = fs.readFileSync('install.sh', 'utf8');
+  assert.match(installContent, /arimakomi/);
+  assert.match(installContent, /Stardown/);
+  assert.match(installContent, /https:\/\/github\.com\/yt-dlp\/yt-dlp/);
+
+  const readmeContent = fs.readFileSync('README.md', 'utf8');
+  assert.match(
+    readmeContent,
+    /https:\/\/raw\.githubusercontent\.com\/arimakomi\/Stardown\/main\/install\.sh/
+  );
+});

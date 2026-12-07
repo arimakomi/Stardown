@@ -6,3 +6,12 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Stardown Python Bot Runtime
+.venv/
+__pycache__/
+*.pyc
+downloads/
+data/cookies.txt
+*.part
+

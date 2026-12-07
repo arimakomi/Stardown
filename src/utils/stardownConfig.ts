@@ -37,8 +37,8 @@ export interface ValidationResult {
 }
 
 export const DEFAULT_STARDOWN_CONFIG: StardownConfig = {
-  githubUsername: 'your-username',
-  repoName: 'stardown',
+  githubUsername: 'arimakomi',
+  repoName: 'Stardown',
   branch: 'main',
   repoVisibility: 'public',
 
@@ -147,22 +147,22 @@ export function validateStardownConfig(config: StardownConfig): ValidationResult
 }
 
 export function buildInstallCommand(config: StardownConfig): string {
-  const user = sanitizeSlug(config.githubUsername, 'your-username');
-  const repo = sanitizeSlug(config.repoName, 'stardown');
+  const user = sanitizeSlug(config.githubUsername, 'arimakomi');
+  const repo = sanitizeSlug(config.repoName, 'Stardown');
   const branch = config.branch.trim() || 'main';
   return `bash <(curl -fsSL https://raw.githubusercontent.com/${user}/${repo}/${branch}/install.sh)`;
 }
 
 export function buildWgetInstallCommand(config: StardownConfig): string {
-  const user = sanitizeSlug(config.githubUsername, 'your-username');
-  const repo = sanitizeSlug(config.repoName, 'stardown');
+  const user = sanitizeSlug(config.githubUsername, 'arimakomi');
+  const repo = sanitizeSlug(config.repoName, 'Stardown');
   const branch = config.branch.trim() || 'main';
   return `bash <(wget -qO- https://raw.githubusercontent.com/${user}/${repo}/${branch}/install.sh)`;
 }
 
 export function buildGitHubRepoUrl(config: StardownConfig): string {
-  const user = sanitizeSlug(config.githubUsername, 'your-username');
-  const repo = sanitizeSlug(config.repoName, 'stardown');
+  const user = sanitizeSlug(config.githubUsername, 'arimakomi');
+  const repo = sanitizeSlug(config.repoName, 'Stardown');
   return `https://github.com/${user}/${repo}`;
 }
 
