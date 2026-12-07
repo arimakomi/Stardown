@@ -1,0 +1,146 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  DEFAULT_STARDOWN_CONFIG,
+  buildInstallCommand,
+  buildWgetInstallCommand,
+  getMaxFileSizeMb,
+  validateStardownConfig,
+} from './stardownConfig';
+import { generateStardownRepository } from './repoGenerator';
+import { buildZipArchive, computeCrc32 } from './zipBuilder';
+import { SUPPORTED_PLATFORMS, filterPlatforms, parseLinkForBotPreview } from './linkParser';
+
+test('validateStardownConfig accepts default config and flags invalid formats', () => {
+  const valid = validateStardownConfig(DEFAULT_STARDOWN_CONFIG);
+  assert.equal(valid.isValid, true);
+  assert.equal(Object.keys(valid.errors).length, 0);
+
+  const invalid = validateStardownConfig({
+    ...DEFAULT_STARDOWN_CONFIG,
+    githubUsername: 'bad user!',
+    botToken: 'not-a-token',
+    adminIds: 'abc,123',
+    forceJoinChannel: 'no_at_sign',
+    proxyUrl: 'ftp://invalid-proxy',
+    botApiMode: 'local_api',
+    telegramApiId: 'xyz',
+    telegramApiHash: 'short',
+  });
+  assert.equal(invalid.isValid, false);
+  assert.ok(invalid.errors.githubUsername);
+  assert.ok(invalid.errors.botToken);
+  assert.ok(invalid.errors.adminIds);
+  assert.ok(invalid.errors.forceJoinChannel);
+  assert.ok(invalid.errors.proxyUrl);
+  assert.ok(invalid.errors.telegramApiId);
+  assert.ok(invalid.errors.telegramApiHash);
+});
+
+test('install command builders reflect custom GitHub username, repo, and branch', () => {
+  const cfg = {
+    ...DEFAULT_STARDOWN_CONFIG,
+    githubUsername: 'artindev',
+    repoName: 'stardown',
+    branch: 'release',
+  };
+  assert.equal(
+    buildInstallCommand(cfg),
+    'bash <(curl -fsSL https://raw.githubusercontent.com/artindev/stardown/release/install.sh)'
+  );
+  assert.equal(
+    buildWgetInstallCommand(cfg),
+    'bash <(wget -qO- https://raw.githubusercontent.com/artindev/stardown/release/install.sh)'
+  );
+  assert.equal(getMaxFileSizeMb('standard'), 50);
+  assert.equal(getMaxFileSizeMb('local_api'), 2000);
+});
+
+test('generateStardownRepository produces complete repo reflecting yt-dlp and config', () => {
+  const cfg = {
+    ...DEFAULT_STARDOWN_CONFIG,
+    githubUsername: 'artindev',
+    botToken: '1234567890:AAH1234567890123456789012345678901234',
+    botApiMode: 'local_api' as const,
+    includeSecretsInEnv: false,
+  };
+  const files = generateStardownRepository(cfg);
+  assert.equal(files.length, 11);
+
+  const byPath = new Map(files.map((f) => [f.path, f]));
+  const installSh = byPath.get('install.sh');
+  assert.ok(installSh);
+  assert.equal(installSh.executable, true);
+  assert.match(installSh.content, /https:\/\/github\.com\/yt-dlp\/yt-dlp/);
+  assert.match(installSh.content, /artindev/);
+
+  const compose = byPath.get('docker-compose.yml');
+  assert.ok(compose);
+  assert.match(compose.content, /telegram-bot-api/);
+
+  const envExample = byPath.get('.env.example');
+  assert.ok(envExample);
+  assert.doesNotMatch(envExample.content, /AAH1234567890123456789012345678901234/);
+});
+
+test('buildZipArchive produces valid PKZIP binary with accurate entry count and CRC32', () => {
+  const sample = new TextEncoder().encode('123456789');
+  assert.equal(computeCrc32(sample), 0xcbf43926);
+
+  const files = generateStardownRepository(DEFAULT_STARDOWN_CONFIG).map((f) => ({
+    path: `stardown/${f.path}`,
+    content: f.content,
+    executable: f.executable,
+  }));
+  const zip = buildZipArchive(files);
+  const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+
+  // Local file header signature PK\x03\x04
+  assert.equal(view.getUint32(0, true), 0x04034b50);
+  // End of Central Directory signature PK\x05\x06 at last 22 bytes
+  assert.equal(view.getUint32(zip.length - 22, true), 0x06054b50);
+  // Total entries count matches
+  assert.equal(view.getUint16(zip.length - 12, true), files.length);
+});
+
+test('parseLinkForBotPreview and filterPlatforms handle valid, invalid, and Persian queries', () => {
+  const invalid = parseLinkForBotPreview('not a url');
+  assert.equal(invalid.valid, false);
+  assert.ok(invalid.error);
+
+  const yt = parseLinkForBotPreview('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+  assert.equal(yt.valid, true);
+  assert.equal(yt.platform.id, 'youtube');
+  assert.ok(yt.formats.length >= 3);
+
+  const sc = parseLinkForBotPreview('https://soundcloud.com/artist/track');
+  assert.equal(sc.valid, true);
+  assert.equal(sc.platform.id, 'soundcloud');
+  assert.equal(sc.formats[0].container, 'MP3');
+
+  const iranianOnly = filterPlatforms(SUPPORTED_PLATFORMS, '', 'iranian');
+  assert.ok(iranianOnly.some((p) => p.id === 'aparat'));
+  assert.equal(filterPlatforms(SUPPORTED_PLATFORMS, 'آپارات', 'all').length, 1);
+  assert.equal(filterPlatforms(SUPPORTED_PLATFORMS, 'zzznomatchzzz', 'all').length, 0);
+});
+
+test('all generated bash scripts and python modules pass real syntax validation', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const files = generateStardownRepository({
+    ...DEFAULT_STARDOWN_CONFIG,
+    githubUsername: 'artindev',
+    botApiMode: 'local_api',
+  });
+
+  for (const file of files) {
+    if (file.path.endsWith('.sh')) {
+      execFileSync('bash', ['-n'], { input: file.content });
+    }
+    if (file.path.endsWith('.py')) {
+      execFileSync('python3', ['-c', 'import ast, sys; ast.parse(sys.stdin.read())'], {
+        input: file.content,
+      });
+    }
+  }
+});
