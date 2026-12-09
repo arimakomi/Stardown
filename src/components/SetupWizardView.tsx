@@ -19,7 +19,9 @@ import {
   ValidationResult,
   buildGitHubRepoUrl,
   buildInstallCommand,
+  buildUpdateCommand,
   buildWgetInstallCommand,
+  buildWgetUpdateCommand,
   getMaxFileSizeMb,
 } from '../utils/stardownConfig';
 import { CopyButton } from './CopyButton';
@@ -89,6 +91,8 @@ export function SetupWizardView({
 
   const installCommand =
     commandMode === 'curl' ? buildInstallCommand(config) : buildWgetInstallCommand(config);
+  const updateCommand =
+    commandMode === 'curl' ? buildUpdateCommand(config) : buildWgetUpdateCommand(config);
   const repoUrl = buildGitHubRepoUrl(config);
   const maxMb = getMaxFileSizeMb(config.botApiMode);
 
@@ -135,7 +139,7 @@ export function SetupWizardView({
               className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600"
             >
               <FolderCode className="h-4 w-4" aria-hidden="true" />
-              <span>مشاهده ۱۲ فایل سورس</span>
+              <span>مشاهده ۱۳ فایل سورس</span>
             </button>
           </div>
         </div>
@@ -200,6 +204,38 @@ export function SetupWizardView({
             >
               <code>{installCommand}</code>
             </pre>
+          </div>
+        </div>
+
+        {/* Quick One-Line Updater Strip for Older Versions */}
+        <div className="mt-3 rounded-lg border border-slate-200 bg-slate-900 px-4 py-3 text-slate-100 overflow-hidden">
+          <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="font-medium text-emerald-400 whitespace-nowrap">
+                  لینک آپدیت سریع نسخه‌های قدیمی (update.sh)
+                </span>
+                <span className="text-slate-400">
+                  بکاپ خودکار .env و کوکی، مهاجرت تنظیمات جدید، آپدیت yt-dlp و CLI
+                </span>
+              </div>
+              <div className="overflow-x-auto max-w-full" dir="ltr">
+                <pre
+                  data-testid="update-command-preview"
+                  className="font-mono text-xs leading-relaxed text-emerald-300 select-all"
+                >
+                  <code>{updateCommand}</code>
+                </pre>
+              </div>
+            </div>
+            <div className="shrink-0">
+              <CopyButton
+                text={updateCommand}
+                label="کپی دستور آپدیت"
+                ariaLabel="کپی دستور آپدیت سریع نسخه‌های قدیمی"
+                variant="dark"
+              />
+            </div>
           </div>
         </div>
 

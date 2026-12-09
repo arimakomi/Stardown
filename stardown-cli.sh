@@ -91,6 +91,7 @@ cmd_help() {
   echo -e "${BOLD}Configuration:${NC}"
   echo '  config                              Edit .env in $EDITOR and restart service'
   echo "  set-token                           Update BOT_TOKEN with live Telegram getMe verification"
+  echo "  mode [standard|local|status]        Switch between Standard API (50MB) & Local Bot API (2GB)"
   echo "  proxy [url|off|show]                Show, set, or disable HTTP/SOCKS5 proxy"
   echo "  cookies [status|import|edit|clear]  Manage cookies.txt for Instagram/YouTube"
   echo ""
@@ -194,22 +195,33 @@ cmd_doctor() {
   free_human="$(df -h "${DOWNLOAD_DIR}" | awk 'NR==2 {print $4 " free of " $2 " (" $5 " used)"}')"
   ok "Download storage: ${free_human}"
 
-  # 8. Telegram API getMe check
-  local token proxy
+  # 8. Telegram API getMe check (respects standard vs local_api mode)
+  local token proxy api_mode local_url
   token="$(get_env_val BOT_TOKEN)"
   proxy="$(get_env_val PROXY_URL)"
+  api_mode="$(get_env_val BOT_API_MODE)"
+  local_url="$(get_env_val LOCAL_BOT_API_URL)"
   if [[ -z "${token}" ]]; then
     err "BOT_TOKEN is empty in .env (run: stardown set-token)."
     issues=$((issues + 1))
   else
     local curl_args=(-fsSL --max-time 10)
-    [[ -n "${proxy}" ]] && curl_args+=(--proxy "${proxy}")
+    local api_endpoint="https://api.telegram.org/bot${token}/getMe"
+    if [[ "${api_mode}" == "local_api" ]] && [[ -n "${local_url}" ]]; then
+      api_endpoint="${local_url%/}${token}/getMe"
+    else
+      [[ -n "${proxy}" ]] && curl_args+=(--proxy "${proxy}")
+    fi
+
     local resp
-    resp="$(curl "${curl_args[@]}" "https://api.telegram.org/bot${token}/getMe" 2>/dev/null || true)"
+    resp="$(curl "${curl_args[@]}" "${api_endpoint}" 2>/dev/null || true)"
     if echo "${resp}" | grep -q '"ok":true'; then
       local uname
       uname="$(echo "${resp}" | jq -r '.result.username // "stardown_bot"' 2>/dev/null || echo 'verified')"
-      ok "Telegram Bot API reachable (@${uname})${proxy:+ via proxy}."
+      ok "Telegram Bot API reachable (@${uname}, mode=${api_mode:-standard})${proxy:+ via proxy}."
+    elif [[ "${api_mode}" == "local_api" ]]; then
+      err "Local Bot API at ${local_url:-http://127.0.0.1:8081/bot} is NOT reachable! Start telegram-bot-api or run: stardown mode standard"
+      issues=$((issues + 1))
     else
       err "Cannot reach api.telegram.org! Configure a proxy if needed: stardown proxy socks5://..."
       issues=$((issues + 1))
@@ -270,6 +282,86 @@ cmd_set_token() {
   set_env_val "BOT_TOKEN" "${new_token}"
   ok "Saved BOT_TOKEN to ${ENV_FILE}."
   restart_service_quiet
+}
+
+cmd_mode() {
+  local action="${1:-status}"
+  local current_mode current_url current_max
+  current_mode="$(get_env_val BOT_API_MODE)"
+  current_url="$(get_env_val LOCAL_BOT_API_URL)"
+  current_max="$(get_env_val MAX_FILE_SIZE_MB)"
+
+  case "${action}" in
+    status|show)
+      info "Telegram API Mode : ${current_mode:-standard}"
+      info "Max File Size     : ${current_max:-50} MB"
+      [[ -n "${current_url}" ]] && info "Local Bot API URL : ${current_url}"
+      if [[ "${current_mode}" == "local_api" ]]; then
+        local token
+        token="$(get_env_val BOT_TOKEN)"
+        if curl -fsS --max-time 4 "${current_url%/}${token}/getMe" >/dev/null 2>&1; then
+          ok "Local Bot API server is reachable."
+        else
+          warn "Local Bot API server is NOT reachable. Run 'stardown mode standard' or start telegram-bot-api."
+        fi
+      fi
+      ;;
+    standard|std)
+      require_root_if_needed "mode" "standard"
+      set_env_val BOT_API_MODE "standard"
+      set_env_val MAX_FILE_SIZE_MB "50"
+      set_env_val LOCAL_BOT_API_URL ""
+      ok "Switched to Standard Telegram Bot API (50MB limit)."
+      restart_service_quiet
+      ;;
+    local|local_api|2gb)
+      require_root_if_needed "mode" "local"
+      local api_id api_hash local_url
+      api_id="$(get_env_val TELEGRAM_API_ID)"
+      api_hash="$(get_env_val TELEGRAM_API_HASH)"
+      local_url="${current_url:-http://127.0.0.1:8081/bot}"
+      local_url="${local_url%/}"
+
+      if [[ -z "${api_id}" ]]; then
+        read -r -p "TELEGRAM_API_ID (from my.telegram.org): " api_id
+      fi
+      if [[ -z "${api_hash}" ]]; then
+        read -r -p "TELEGRAM_API_HASH (from my.telegram.org): " api_hash
+      fi
+      if [[ -z "${api_id}" || -z "${api_hash}" ]]; then
+        err "TELEGRAM_API_ID and TELEGRAM_API_HASH are required for Local Bot API (2GB) mode."
+        exit 1
+      fi
+
+      set_env_val TELEGRAM_API_ID "${api_id}"
+      set_env_val TELEGRAM_API_HASH "${api_hash}"
+
+      if command -v docker >/dev/null 2>&1; then
+        info "Starting aiogram/telegram-bot-api Docker container on 127.0.0.1:8081..."
+        docker rm -f stardown-telegram-api >/dev/null 2>&1 || true
+        docker run -d --name stardown-telegram-api --restart unless-stopped \
+          -p 127.0.0.1:8081:8081 \
+          -e TELEGRAM_API_ID="${api_id}" \
+          -e TELEGRAM_API_HASH="${api_hash}" \
+          -e TELEGRAM_LOCAL=1 \
+          aiogram/telegram-bot-api:latest >/dev/null
+        sleep 2
+        ok "Container stardown-telegram-api is running on 127.0.0.1:8081."
+      else
+        warn "Docker is not installed. Make sure telegram-bot-api is running at ${local_url}."
+      fi
+
+      set_env_val BOT_API_MODE "local_api"
+      set_env_val MAX_FILE_SIZE_MB "2000"
+      set_env_val LOCAL_BOT_API_URL "${local_url}"
+      ok "Switched to Local Bot API mode (2000MB limit, URL: ${local_url})."
+      restart_service_quiet
+      ;;
+    *)
+      err "Usage: stardown mode [standard|local|status]"
+      exit 1
+      ;;
+  esac
 }
 
 cmd_proxy() {
@@ -488,6 +580,7 @@ main() {
     doctor)              cmd_doctor ;;
     test)                cmd_test "${1:-}" ;;
     set-token)           cmd_set_token ;;
+    mode)                cmd_mode "${1:-status}" ;;
     proxy)               cmd_proxy "${1:-show}" ;;
     cookies)             cmd_cookies "${1:-status}" "${2:-}" ;;
     update)              cmd_update "${1:-all}" ;;

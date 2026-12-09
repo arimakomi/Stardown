@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import socket
 import subprocess
 import sys
 import uuid
 from dataclasses import dataclass
 from typing import Final
+from urllib.parse import urlparse
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction
@@ -305,12 +307,46 @@ class StardownBot:
             if result:
                 self.extractor.cleanup(result.work_dir)
 
+    @staticmethod
+    def _is_endpoint_reachable(url: str, timeout: float = 2.5) -> bool:
+        try:
+            parsed = urlparse(url)
+            host = parsed.hostname
+            if not host:
+                return False
+            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            with socket.create_connection((host, port), timeout=timeout):
+                return True
+        except OSError:
+            return False
+
+    @staticmethod
+    def _normalize_local_api_urls(raw_url: str) -> tuple[str, str]:
+        # python-telegram-bot concatenates base_url + token directly (no trailing slash)
+        base = raw_url.strip().rstrip("/")
+        if not base.endswith("/bot"):
+            base = f"{base}/bot"
+        file_base = f"{base[:-4]}/file/bot"
+        return base, file_base
+
     def build_application(self) -> Application:
         builder = Application.builder().token(self.settings.bot_token)
         if self.settings.bot_api_mode == "local_api" and self.settings.local_bot_api_url:
-            base = self.settings.local_bot_api_url.rstrip("/")
-            builder = builder.base_url(f"{base}/").local_mode(True)
-        if self.settings.proxy_url:
+            base, file_base = self._normalize_local_api_urls(self.settings.local_bot_api_url)
+            if self._is_endpoint_reachable(base):
+                builder = builder.base_url(base).base_file_url(file_base).local_mode(True)
+            else:
+                logger.warning(
+                    "Local Bot API at %s is unreachable (connection refused). "
+                    "Falling back to Standard Telegram Bot API (50MB). "
+                    "Start telegram-bot-api on port 8081 or run: stardown mode standard",
+                    base,
+                )
+                self.settings.bot_api_mode = "standard"
+                self.settings.max_file_size_mb = min(self.settings.max_file_size_mb, 50)
+                if self.settings.proxy_url:
+                    builder = builder.proxy(self.settings.proxy_url).get_updates_proxy(self.settings.proxy_url)
+        elif self.settings.proxy_url:
             builder = builder.proxy(self.settings.proxy_url).get_updates_proxy(self.settings.proxy_url)
 
         app = builder.build()
@@ -329,7 +365,7 @@ def main() -> None:
     bot = StardownBot(settings)
     app = bot.build_application()
     logger.info("Stardown bot is running (mode=%s, max=%dMB)", settings.bot_api_mode, settings.max_file_size_mb)
-    app.run_polling(drop_pending_updates=True)
+    app.run_polling(drop_pending_updates=True, bootstrap_retries=-1)
 
 
 if __name__ == "__main__":

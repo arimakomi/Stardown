@@ -175,6 +175,34 @@ collect_telegram_prerequisites() {
     read -r -p "TELEGRAM_API_HASH (from my.telegram.org): " tg_api_hash </dev/tty || true
     read -r -p "Local Bot API URL [http://127.0.0.1:8081/bot]: " local_api_url </dev/tty || true
     [[ -z "${local_api_url}" ]] && local_api_url="http://127.0.0.1:8081/bot"
+    local_api_url="${local_api_url%/}"
+
+    if ! curl -fsS --max-time 3 "${local_api_url}${bot_token}/getMe" >/dev/null 2>&1; then
+      if command -v docker >/dev/null 2>&1 && [[ -n "${tg_api_id}" ]] && [[ -n "${tg_api_hash}" ]]; then
+        info "Starting Local Telegram Bot API Docker container on 127.0.0.1:8081..."
+        docker rm -f stardown-telegram-api >/dev/null 2>&1 || true
+        if docker run -d --name stardown-telegram-api --restart unless-stopped \
+          -p 127.0.0.1:8081:8081 \
+          -e TELEGRAM_API_ID="${tg_api_id}" \
+          -e TELEGRAM_API_HASH="${tg_api_hash}" \
+          -e TELEGRAM_LOCAL=1 \
+          aiogram/telegram-bot-api:latest >/dev/null 2>&1; then
+          sleep 2
+          ok "Local Telegram Bot API container started on 127.0.0.1:8081."
+        else
+          warn "Failed to start Docker container for Local Bot API; bot will fall back to Standard API (50MB) until port 8081 is running."
+        fi
+      else
+        warn "Local Bot API server is not running at ${local_api_url} (and Docker/API credentials are not ready)."
+        read -r -p "Switch to Standard Telegram API (50MB) now so the bot works immediately? (Y/n): " fallback_std </dev/tty || true
+        if [[ ! "${fallback_std:-y}" =~ ^[Nn]$ ]]; then
+          api_mode="standard"
+          max_file_mb="50"
+          local_api_url=""
+          ok "Switched to Standard Telegram Bot API (50MB). Enable 2GB later anytime via: stardown mode local"
+        fi
+      fi
+    fi
   fi
 
   mkdir -p "${INSTALL_DIR}/downloads" "${INSTALL_DIR}/data"

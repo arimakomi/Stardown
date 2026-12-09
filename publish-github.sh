@@ -25,9 +25,9 @@ if ! command -v git >/dev/null 2>&1; then
   exit 1
 fi
 
-# Update repository slug in install.sh and README.md if changed
+# Update repository slug in install.sh, update.sh, and README.md if changed
 if [[ "${GH_USER}" != "arimakomi" ]] || [[ "${GH_REPO}" != "Stardown" ]]; then
-  sed -i.bak "s|arimakomi/Stardown|${GH_USER}/${GH_REPO}|g" install.sh README.md && rm -f install.sh.bak README.md.bak
+  sed -i.bak "s|arimakomi/Stardown|${GH_USER}/${GH_REPO}|g" install.sh update.sh README.md && rm -f install.sh.bak update.sh.bak README.md.bak
 fi
 
 if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
@@ -66,7 +66,9 @@ fi
 
 echo ""
 echo "[OK] Stardown published successfully to GitHub!"
-echo "Run this one-line installer on any Linux server:"
-echo ""
+echo "One-line installer:"
 echo "  bash <(curl -fsSL https://raw.githubusercontent.com/${GH_USER}/${GH_REPO}/${GH_BRANCH}/install.sh)"
+echo ""
+echo "One-line quick updater for existing servers:"
+echo "  bash <(curl -fsSL https://raw.githubusercontent.com/${GH_USER}/${GH_REPO}/${GH_BRANCH}/update.sh)"
 echo ""

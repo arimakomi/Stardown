@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import {
   DEFAULT_STARDOWN_CONFIG,
   buildInstallCommand,
+  buildUpdateCommand,
   buildWgetInstallCommand,
+  buildWgetUpdateCommand,
   getMaxFileSizeMb,
   validateStardownConfig,
 } from './stardownConfig';
@@ -53,6 +55,14 @@ test('install command builders reflect custom GitHub username, repo, and branch'
     buildWgetInstallCommand(cfg),
     'bash <(wget -qO- https://raw.githubusercontent.com/artindev/stardown/release/install.sh)'
   );
+  assert.equal(
+    buildUpdateCommand(cfg),
+    'bash <(curl -fsSL https://raw.githubusercontent.com/artindev/stardown/release/update.sh)'
+  );
+  assert.equal(
+    buildWgetUpdateCommand(cfg),
+    'bash <(wget -qO- https://raw.githubusercontent.com/artindev/stardown/release/update.sh)'
+  );
   assert.equal(getMaxFileSizeMb('standard'), 50);
   assert.equal(getMaxFileSizeMb('local_api'), 2000);
 });
@@ -66,7 +76,7 @@ test('generateStardownRepository produces complete repo reflecting yt-dlp and co
     includeSecretsInEnv: false,
   };
   const files = generateStardownRepository(cfg);
-  assert.equal(files.length, 12);
+  assert.equal(files.length, 13);
 
   const byPath = new Map(files.map((f) => [f.path, f]));
   const cliSh = byPath.get('stardown-cli.sh');
@@ -74,6 +84,14 @@ test('generateStardownRepository produces complete repo reflecting yt-dlp and co
   assert.equal(cliSh.executable, true);
   assert.match(cliSh.content, /cmd_doctor/);
   assert.match(cliSh.content, /cmd_menu/);
+
+  const updateSh = byPath.get('update.sh');
+  assert.ok(updateSh);
+  assert.equal(updateSh.executable, true);
+  assert.match(updateSh.content, /migrate_env_schema/);
+  assert.match(updateSh.content, /create_pre_update_backup/);
+  assert.match(updateSh.content, /artindev/);
+
   const installSh = byPath.get('install.sh');
   assert.ok(installSh);
   assert.equal(installSh.executable, true);
@@ -162,8 +180,14 @@ test('workspace root contains ready-to-push Stardown files for arimakomi/Stardow
     'bash <(curl -fsSL https://raw.githubusercontent.com/arimakomi/Stardown/main/install.sh)'
   );
 
+  assert.equal(
+    buildUpdateCommand(DEFAULT_STARDOWN_CONFIG),
+    'bash <(curl -fsSL https://raw.githubusercontent.com/arimakomi/Stardown/main/update.sh)'
+  );
+
   const requiredRootFiles = [
     'install.sh',
+    'update.sh',
     'stardown-cli.sh',
     'publish-github.sh',
     'bot.py',
@@ -180,7 +204,7 @@ test('workspace root contains ready-to-push Stardown files for arimakomi/Stardow
     assert.equal(fs.existsSync(file), true, `Missing root file: ${file}`);
   }
 
-  for (const shFile of ['install.sh', 'stardown-cli.sh', 'publish-github.sh']) {
+  for (const shFile of ['install.sh', 'update.sh', 'stardown-cli.sh', 'publish-github.sh']) {
     const shContent = fs.readFileSync(shFile, 'utf8');
     assert.doesNotMatch(
       shContent,
@@ -195,8 +219,31 @@ test('workspace root contains ready-to-push Stardown files for arimakomi/Stardow
   assert.match(cliHelp, /Usage:/);
   assert.match(cliHelp, /doctor/);
   assert.match(cliHelp, /set-token/);
+  assert.match(cliHelp, /mode \[standard\|local\|status\]/);
   assert.match(cliHelp, /backup/);
   assert.match(cliHelp, /\$EDITOR/);
+
+  const botContent = fs.readFileSync('bot.py', 'utf8');
+  assert.match(botContent, /_is_endpoint_reachable/);
+  assert.match(botContent, /_normalize_local_api_urls/);
+  assert.match(botContent, /bootstrap_retries=-1/);
+  assert.doesNotMatch(botContent, /builder\.base_url\(f"\{base\}\/"\)/);
+
+  const updateHelp = execFileSync('bash', ['update.sh', '--help'], { encoding: 'utf8' });
+  assert.doesNotMatch(updateHelp, /[\u0600-\u06FF]/);
+  assert.match(updateHelp, /Stardown Quick Updater/);
+  assert.match(updateHelp, /--dry-run/);
+  assert.match(updateHelp, /--ytdlp-only/);
+  assert.match(
+    updateHelp,
+    /https:\/\/raw\.githubusercontent\.com\/arimakomi\/Stardown\/main\/update\.sh/
+  );
+
+  const updateDryRun = execFileSync('bash', ['update.sh', '--dry-run', '--dir', '.'], {
+    encoding: 'utf8',
+  });
+  assert.doesNotMatch(updateDryRun, /[\u0600-\u06FF]/);
+  assert.match(updateDryRun, /Dry run complete/);
 
   const installContent = fs.readFileSync('install.sh', 'utf8');
   assert.match(installContent, /arimakomi/);
@@ -208,6 +255,10 @@ test('workspace root contains ready-to-push Stardown files for arimakomi/Stardow
   assert.match(
     readmeContent,
     /https:\/\/raw\.githubusercontent\.com\/arimakomi\/Stardown\/main\/install\.sh/
+  );
+  assert.match(
+    readmeContent,
+    /https:\/\/raw\.githubusercontent\.com\/arimakomi\/Stardown\/main\/update\.sh/
   );
   assert.match(readmeContent, /stardown doctor/);
   assert.match(readmeContent, /stardown test/);

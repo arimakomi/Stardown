@@ -160,6 +160,20 @@ export function buildWgetInstallCommand(config: StardownConfig): string {
   return `bash <(wget -qO- https://raw.githubusercontent.com/${user}/${repo}/${branch}/install.sh)`;
 }
 
+export function buildUpdateCommand(config: StardownConfig): string {
+  const user = sanitizeSlug(config.githubUsername, 'arimakomi');
+  const repo = sanitizeSlug(config.repoName, 'Stardown');
+  const branch = config.branch.trim() || 'main';
+  return `bash <(curl -fsSL https://raw.githubusercontent.com/${user}/${repo}/${branch}/update.sh)`;
+}
+
+export function buildWgetUpdateCommand(config: StardownConfig): string {
+  const user = sanitizeSlug(config.githubUsername, 'arimakomi');
+  const repo = sanitizeSlug(config.repoName, 'Stardown');
+  const branch = config.branch.trim() || 'main';
+  return `bash <(wget -qO- https://raw.githubusercontent.com/${user}/${repo}/${branch}/update.sh)`;
+}
+
 export function buildGitHubRepoUrl(config: StardownConfig): string {
   const user = sanitizeSlug(config.githubUsername, 'arimakomi');
   const repo = sanitizeSlug(config.repoName, 'Stardown');

@@ -2,7 +2,9 @@ import {
   StardownConfig,
   buildGitHubRepoUrl,
   buildInstallCommand,
+  buildUpdateCommand,
   buildWgetInstallCommand,
+  buildWgetUpdateCommand,
   getMaxFileSizeMb,
   sanitizeSlug,
 } from './stardownConfig';
@@ -202,6 +204,34 @@ collect_telegram_prerequisites() {
     read -r -p "TELEGRAM_API_HASH (from my.telegram.org): " tg_api_hash </dev/tty || true
     read -r -p "Local Bot API URL [http://127.0.0.1:8081/bot]: " local_api_url </dev/tty || true
     [[ -z "\${local_api_url}" ]] && local_api_url="http://127.0.0.1:8081/bot"
+    local_api_url="\${local_api_url%/}"
+
+    if ! curl -fsS --max-time 3 "\${local_api_url}\${bot_token}/getMe" >/dev/null 2>&1; then
+      if command -v docker >/dev/null 2>&1 && [[ -n "\${tg_api_id}" ]] && [[ -n "\${tg_api_hash}" ]]; then
+        info "Starting Local Telegram Bot API Docker container on 127.0.0.1:8081..."
+        docker rm -f stardown-telegram-api >/dev/null 2>&1 || true
+        if docker run -d --name stardown-telegram-api --restart unless-stopped \\
+          -p 127.0.0.1:8081:8081 \\
+          -e TELEGRAM_API_ID="\${tg_api_id}" \\
+          -e TELEGRAM_API_HASH="\${tg_api_hash}" \\
+          -e TELEGRAM_LOCAL=1 \\
+          aiogram/telegram-bot-api:latest >/dev/null 2>&1; then
+          sleep 2
+          ok "Local Telegram Bot API container started on 127.0.0.1:8081."
+        else
+          warn "Failed to start Docker container for Local Bot API; bot will fall back to Standard API (50MB) until port 8081 is running."
+        fi
+      else
+        warn "Local Bot API server is not running at \${local_api_url} (and Docker/API credentials are not ready)."
+        read -r -p "Switch to Standard Telegram API (50MB) now so the bot works immediately? (Y/n): " fallback_std </dev/tty || true
+        if [[ ! "\${fallback_std:-y}" =~ ^[Nn]$ ]]; then
+          api_mode="standard"
+          max_file_mb="50"
+          local_api_url=""
+          ok "Switched to Standard Telegram Bot API (50MB). Enable 2GB later anytime via: stardown mode local"
+        fi
+      fi
+    fi
   fi
 
   mkdir -p "\${INSTALL_DIR}/downloads" "\${INSTALL_DIR}/data"
@@ -404,6 +434,7 @@ cmd_help() {
   echo -e "\${BOLD}Configuration:\${NC}"
   echo '  config                              Edit .env in $EDITOR and restart service'
   echo "  set-token                           Update BOT_TOKEN with live Telegram getMe verification"
+  echo "  mode [standard|local|status]        Switch between Standard API (50MB) & Local Bot API (2GB)"
   echo "  proxy [url|off|show]                Show, set, or disable HTTP/SOCKS5 proxy"
   echo "  cookies [status|import|edit|clear]  Manage cookies.txt for Instagram/YouTube"
   echo ""
@@ -507,22 +538,33 @@ cmd_doctor() {
   free_human="\$(df -h "\${DOWNLOAD_DIR}" | awk 'NR==2 {print \$4 " free of " \$2 " (" \$5 " used)"}')"
   ok "Download storage: \${free_human}"
 
-  # 8. Telegram API getMe check
-  local token proxy
+  # 8. Telegram API getMe check (respects standard vs local_api mode)
+  local token proxy api_mode local_url
   token="\$(get_env_val BOT_TOKEN)"
   proxy="\$(get_env_val PROXY_URL)"
+  api_mode="\$(get_env_val BOT_API_MODE)"
+  local_url="\$(get_env_val LOCAL_BOT_API_URL)"
   if [[ -z "\${token}" ]]; then
     err "BOT_TOKEN is empty in .env (run: stardown set-token)."
     issues=\$((issues + 1))
   else
     local curl_args=(-fsSL --max-time 10)
-    [[ -n "\${proxy}" ]] && curl_args+=(--proxy "\${proxy}")
+    local api_endpoint="https://api.telegram.org/bot\${token}/getMe"
+    if [[ "\${api_mode}" == "local_api" ]] && [[ -n "\${local_url}" ]]; then
+      api_endpoint="\${local_url%/}\${token}/getMe"
+    else
+      [[ -n "\${proxy}" ]] && curl_args+=(--proxy "\${proxy}")
+    fi
+
     local resp
-    resp="\$(curl "\${curl_args[@]}" "https://api.telegram.org/bot\${token}/getMe" 2>/dev/null || true)"
+    resp="\$(curl "\${curl_args[@]}" "\${api_endpoint}" 2>/dev/null || true)"
     if echo "\${resp}" | grep -q '"ok":true'; then
       local uname
       uname="\$(echo "\${resp}" | jq -r '.result.username // "stardown_bot"' 2>/dev/null || echo 'verified')"
-      ok "Telegram Bot API reachable (@\${uname})\${proxy:+ via proxy}."
+      ok "Telegram Bot API reachable (@\${uname}, mode=\${api_mode:-standard})\${proxy:+ via proxy}."
+    elif [[ "\${api_mode}" == "local_api" ]]; then
+      err "Local Bot API at \${local_url:-http://127.0.0.1:8081/bot} is NOT reachable! Start telegram-bot-api or run: stardown mode standard"
+      issues=\$((issues + 1))
     else
       err "Cannot reach api.telegram.org! Configure a proxy if needed: stardown proxy socks5://..."
       issues=\$((issues + 1))
@@ -583,6 +625,86 @@ cmd_set_token() {
   set_env_val "BOT_TOKEN" "\${new_token}"
   ok "Saved BOT_TOKEN to \${ENV_FILE}."
   restart_service_quiet
+}
+
+cmd_mode() {
+  local action="\${1:-status}"
+  local current_mode current_url current_max
+  current_mode="\$(get_env_val BOT_API_MODE)"
+  current_url="\$(get_env_val LOCAL_BOT_API_URL)"
+  current_max="\$(get_env_val MAX_FILE_SIZE_MB)"
+
+  case "\${action}" in
+    status|show)
+      info "Telegram API Mode : \${current_mode:-standard}"
+      info "Max File Size     : \${current_max:-50} MB"
+      [[ -n "\${current_url}" ]] && info "Local Bot API URL : \${current_url}"
+      if [[ "\${current_mode}" == "local_api" ]]; then
+        local token
+        token="\$(get_env_val BOT_TOKEN)"
+        if curl -fsS --max-time 4 "\${current_url%/}\${token}/getMe" >/dev/null 2>&1; then
+          ok "Local Bot API server is reachable."
+        else
+          warn "Local Bot API server is NOT reachable. Run 'stardown mode standard' or start telegram-bot-api."
+        fi
+      fi
+      ;;
+    standard|std)
+      require_root_if_needed "mode" "standard"
+      set_env_val BOT_API_MODE "standard"
+      set_env_val MAX_FILE_SIZE_MB "50"
+      set_env_val LOCAL_BOT_API_URL ""
+      ok "Switched to Standard Telegram Bot API (50MB limit)."
+      restart_service_quiet
+      ;;
+    local|local_api|2gb)
+      require_root_if_needed "mode" "local"
+      local api_id api_hash local_url
+      api_id="\$(get_env_val TELEGRAM_API_ID)"
+      api_hash="\$(get_env_val TELEGRAM_API_HASH)"
+      local_url="\${current_url:-http://127.0.0.1:8081/bot}"
+      local_url="\${local_url%/}"
+
+      if [[ -z "\${api_id}" ]]; then
+        read -r -p "TELEGRAM_API_ID (from my.telegram.org): " api_id
+      fi
+      if [[ -z "\${api_hash}" ]]; then
+        read -r -p "TELEGRAM_API_HASH (from my.telegram.org): " api_hash
+      fi
+      if [[ -z "\${api_id}" || -z "\${api_hash}" ]]; then
+        err "TELEGRAM_API_ID and TELEGRAM_API_HASH are required for Local Bot API (2GB) mode."
+        exit 1
+      fi
+
+      set_env_val TELEGRAM_API_ID "\${api_id}"
+      set_env_val TELEGRAM_API_HASH "\${api_hash}"
+
+      if command -v docker >/dev/null 2>&1; then
+        info "Starting aiogram/telegram-bot-api Docker container on 127.0.0.1:8081..."
+        docker rm -f stardown-telegram-api >/dev/null 2>&1 || true
+        docker run -d --name stardown-telegram-api --restart unless-stopped \\
+          -p 127.0.0.1:8081:8081 \\
+          -e TELEGRAM_API_ID="\${api_id}" \\
+          -e TELEGRAM_API_HASH="\${api_hash}" \\
+          -e TELEGRAM_LOCAL=1 \\
+          aiogram/telegram-bot-api:latest >/dev/null
+        sleep 2
+        ok "Container stardown-telegram-api is running on 127.0.0.1:8081."
+      else
+        warn "Docker is not installed. Make sure telegram-bot-api is running at \${local_url}."
+      fi
+
+      set_env_val BOT_API_MODE "local_api"
+      set_env_val MAX_FILE_SIZE_MB "2000"
+      set_env_val LOCAL_BOT_API_URL "\${local_url}"
+      ok "Switched to Local Bot API mode (2000MB limit, URL: \${local_url})."
+      restart_service_quiet
+      ;;
+    *)
+      err "Usage: stardown mode [standard|local|status]"
+      exit 1
+      ;;
+  esac
 }
 
 cmd_proxy() {
@@ -801,6 +923,7 @@ main() {
     doctor)              cmd_doctor ;;
     test)                cmd_test "\${1:-}" ;;
     set-token)           cmd_set_token ;;
+    mode)                cmd_mode "\${1:-status}" ;;
     proxy)               cmd_proxy "\${1:-show}" ;;
     cookies)             cmd_cookies "\${1:-status}" "\${2:-}" ;;
     update)              cmd_update "\${1:-all}" ;;
@@ -854,9 +977,9 @@ if ! command -v git >/dev/null 2>&1; then
   exit 1
 fi
 
-# Update repository slug in install.sh and README.md if changed
+# Update repository slug in install.sh, update.sh, and README.md if changed
 if [[ "\${GH_USER}" != "${user}" ]] || [[ "\${GH_REPO}" != "${repo}" ]]; then
-  sed -i.bak "s|${user}/${repo}|\${GH_USER}/\${GH_REPO}|g" install.sh README.md && rm -f install.sh.bak README.md.bak
+  sed -i.bak "s|${user}/${repo}|\${GH_USER}/\${GH_REPO}|g" install.sh update.sh README.md && rm -f install.sh.bak update.sh.bak README.md.bak
 fi
 
 if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
@@ -895,10 +1018,461 @@ fi
 
 echo ""
 echo "[OK] Stardown published successfully to GitHub!"
-echo "Run this one-line installer on any Linux server:"
-echo ""
+echo "One-line installer:"
 echo "  bash <(curl -fsSL https://raw.githubusercontent.com/\${GH_USER}/\${GH_REPO}/\${GH_BRANCH}/install.sh)"
 echo ""
+echo "One-line quick updater for existing servers:"
+echo "  bash <(curl -fsSL https://raw.githubusercontent.com/\${GH_USER}/\${GH_REPO}/\${GH_BRANCH}/update.sh)"
+echo ""
+`;
+}
+
+function generateUpdateSh(config: StardownConfig): string {
+  const user = sanitizeSlug(config.githubUsername, 'arimakomi');
+  const repo = sanitizeSlug(config.repoName, 'Stardown');
+  const branch = config.branch.trim() || 'main';
+
+  return `#!/usr/bin/env bash
+# ==============================================================================
+# Stardown - Quick One-Line Updater & Legacy Migration Script
+# Quick Update:
+#   bash <(curl -fsSL https://raw.githubusercontent.com/${user}/${repo}/${branch}/update.sh)
+# Repository: https://github.com/${user}/${repo}
+# ==============================================================================
+set -Eeuo pipefail
+
+REPO_USER="\${STARDOWN_GITHUB_USER:-${user}}"
+REPO_NAME="\${STARDOWN_GITHUB_REPO:-${repo}}"
+REPO_BRANCH="\${STARDOWN_GITHUB_BRANCH:-${branch}}"
+REPO_URL="https://github.com/\${REPO_USER}/\${REPO_NAME}.git"
+SERVICE_NAME="stardown.service"
+SERVICE_FILE="/etc/systemd/system/\${SERVICE_NAME}"
+CLI_BIN="/usr/local/bin/stardown"
+BACKUP_BASE="/var/backups/stardown"
+
+INSTALL_DIR="\${STARDOWN_DIR:-}"
+BRANCH_EXPLICIT="false"
+YTDLP_ONLY="false"
+NO_RESTART="false"
+DRY_RUN="false"
+
+RED='\\033[0;31m'
+GREEN='\\033[0;32m'
+YELLOW='\\033[1;33m'
+BLUE='\\033[0;34m'
+CYAN='\\033[0;36m'
+BOLD='\\033[1m'
+NC='\\033[0m'
+
+info()  { echo -e "\${BLUE}[stardown-updater]\${NC} $*"; }
+ok()    { echo -e "\${GREEN}[OK]\${NC} $*"; }
+warn()  { echo -e "\${YELLOW}[WARN]\${NC} $*"; }
+err()   { echo -e "\${RED}[ERROR]\${NC} $*" >&2; }
+
+print_help() {
+  echo -e "\${CYAN}\${BOLD}Stardown Quick Updater\${NC} - Upgrade legacy & current Stardown installations"
+  echo ""
+  echo -e "\${BOLD}Quick One-Line Usage:\${NC}"
+  echo "  bash <(curl -fsSL https://raw.githubusercontent.com/${user}/${repo}/${branch}/update.sh)"
+  echo ""
+  echo -e "\${BOLD}Options:\${NC}"
+  echo "  --dir <path>      Custom installation directory (default: auto-detected or /opt/stardown)"
+  echo "  --branch <name>   GitHub branch to pull from (default: ${branch})"
+  echo "  --ytdlp-only      Fast mode: only upgrade yt-dlp from GitHub and restart service"
+  echo "  --no-restart      Update code, .env schema, dependencies, and CLI without restarting"
+  echo "  --dry-run         Preview detected paths and update steps without making changes"
+  echo "  -h, --help        Show this help message"
+}
+
+parse_args() {
+  while [[ \$# -gt 0 ]]; do
+    case "\$1" in
+      --dir)
+        [[ \$# -ge 2 ]] || { err "--dir requires a path argument."; exit 1; }
+        INSTALL_DIR="\$2"
+        shift 2
+        ;;
+      --branch)
+        [[ \$# -ge 2 ]] || { err "--branch requires a branch name."; exit 1; }
+        REPO_BRANCH="\$2"
+        BRANCH_EXPLICIT="true"
+        shift 2
+        ;;
+      --ytdlp-only)
+        YTDLP_ONLY="true"
+        shift
+        ;;
+      --no-restart)
+        NO_RESTART="true"
+        shift
+        ;;
+      --dry-run)
+        DRY_RUN="true"
+        shift
+        ;;
+      -h|--help|help)
+        print_help
+        exit 0
+        ;;
+      *)
+        err "Unknown option: \$1 (run with --help for usage)"
+        exit 1
+        ;;
+    esac
+  done
+}
+
+detect_install_dir() {
+  if [[ -n "\${INSTALL_DIR}" ]]; then
+    return
+  fi
+
+  # 1. Inspect systemd WorkingDirectory if present
+  if [[ -f "\${SERVICE_FILE}" ]]; then
+    local unit_dir
+    unit_dir="\$(grep -E '^WorkingDirectory=' "\${SERVICE_FILE}" 2>/dev/null | head -n 1 | cut -d'=' -f2- || true)"
+    if [[ -n "\${unit_dir}" ]] && [[ -d "\${unit_dir}" ]]; then
+      INSTALL_DIR="\${unit_dir}"
+      return
+    fi
+  fi
+
+  # 2. Standard path
+  if [[ -d "/opt/stardown" ]]; then
+    INSTALL_DIR="/opt/stardown"
+    return
+  fi
+
+  # 3. Current working directory fallback for custom setups
+  if [[ -f "\${PWD}/bot.py" ]] && [[ -f "\${PWD}/downloader.py" ]]; then
+    INSTALL_DIR="\${PWD}"
+    return
+  fi
+
+  INSTALL_DIR="/opt/stardown"
+}
+
+detect_venv_dir() {
+  if [[ -d "\${INSTALL_DIR}/.venv" ]]; then
+    VENV_DIR="\${INSTALL_DIR}/.venv"
+  elif [[ -d "\${INSTALL_DIR}/venv" ]]; then
+    VENV_DIR="\${INSTALL_DIR}/venv"
+  else
+    VENV_DIR="\${INSTALL_DIR}/.venv"
+  fi
+}
+
+require_root_if_needed() {
+  if [[ "\${DRY_RUN}" == "true" ]]; then
+    return
+  fi
+  if [[ "\${EUID}" -ne 0 ]]; then
+    if [[ -f "\$0" ]] && command -v sudo >/dev/null 2>&1; then
+      info "Elevating privileges with sudo..."
+      exec sudo -E bash "\$0" "\$@"
+    else
+      err "Root privileges are required to update \${INSTALL_DIR}, CLI, and systemd."
+      echo "Run with sudo:"
+      echo "  sudo bash <(curl -fsSL https://raw.githubusercontent.com/\${REPO_USER}/\${REPO_NAME}/\${REPO_BRANCH}/update.sh)"
+      exit 1
+    fi
+  fi
+}
+
+get_env_val() {
+  local key="\$1"
+  local env_file="\${INSTALL_DIR}/.env"
+  [[ -f "\${env_file}" ]] || return 0
+  grep -E "^\${key}=" "\${env_file}" 2>/dev/null | tail -n 1 | cut -d'=' -f2- | sed -e 's/^"//' -e 's/"\$//' -e "s/^'//" -e "s/'\$//" || true
+}
+
+create_pre_update_backup() {
+  local ts
+  ts="\$(date +%Y%m%d-%H%M%S)"
+  BACKUP_ARCHIVE="\${BACKUP_BASE}/pre-update-\${ts}.tar.gz"
+  local items=()
+  [[ -f "\${INSTALL_DIR}/.env" ]] && items+=(".env")
+  [[ -f "\${INSTALL_DIR}/data/cookies.txt" ]] && items+=("data/cookies.txt")
+
+  if [[ \${#items[@]} -eq 0 ]]; then
+    warn "No .env or cookies.txt found to back up."
+    BACKUP_ARCHIVE="(none)"
+    return
+  fi
+
+  if [[ "\${DRY_RUN}" == "true" ]]; then
+    info "[dry-run] Would create safety backup: \${BACKUP_ARCHIVE} (\${items[*]})"
+    return
+  fi
+
+  mkdir -p "\${BACKUP_BASE}"
+  chmod 700 "\${BACKUP_BASE}"
+  tar -czf "\${BACKUP_ARCHIVE}" -C "\${INSTALL_DIR}" "\${items[@]}"
+  chmod 600 "\${BACKUP_ARCHIVE}"
+  ok "Safety backup created: \${BACKUP_ARCHIVE}"
+}
+
+sync_repo_code() {
+  if [[ "\${YTDLP_ONLY}" == "true" ]]; then
+    info "Skipping source sync (--ytdlp-only mode)."
+    return
+  fi
+
+  if [[ "\${DRY_RUN}" == "true" ]]; then
+    if [[ -d "\${INSTALL_DIR}/.git" ]]; then
+      info "[dry-run] Would fetch and reset git repository in \${INSTALL_DIR} to origin/\${REPO_BRANCH}"
+    else
+      info "[dry-run] Would migrate legacy non-git directory \${INSTALL_DIR} from \${REPO_URL} (\${REPO_BRANCH})"
+    fi
+    return
+  fi
+
+  if ! command -v git >/dev/null 2>&1; then
+    err "git is required for updating Stardown. Install git and retry."
+    exit 1
+  fi
+
+  if [[ -d "\${INSTALL_DIR}/.git" ]]; then
+    info "Fetching latest source from \${REPO_URL} (branch: \${REPO_BRANCH})..."
+    git -C "\${INSTALL_DIR}" remote set-url origin "\${REPO_URL}" >/dev/null 2>&1 || true
+    git -C "\${INSTALL_DIR}" fetch --depth 1 origin "\${REPO_BRANCH}"
+    git -C "\${INSTALL_DIR}" checkout -B "\${REPO_BRANCH}" "origin/\${REPO_BRANCH}" --force
+    ok "Source code updated via git."
+  else
+    warn "Legacy non-git installation detected in \${INSTALL_DIR}. Migrating safely while preserving .env, data/, downloads/, and venv..."
+    local tmp_clone
+    tmp_clone="\$(mktemp -d /tmp/stardown-update.XXXXXX)"
+    trap 'rm -rf "\${tmp_clone}"' EXIT
+
+    git clone --depth 1 --branch "\${REPO_BRANCH}" "\${REPO_URL}" "\${tmp_clone}"
+
+    # Copy updated tracked files and .git metadata without touching user data
+    rm -rf "\${INSTALL_DIR}/.git"
+    cp -a "\${tmp_clone}/.git" "\${INSTALL_DIR}/.git"
+    for f in install.sh update.sh stardown-cli.sh publish-github.sh bot.py downloader.py config.py requirements.txt .env.example Dockerfile docker-compose.yml README.md .gitignore; do
+      if [[ -f "\${tmp_clone}/\${f}" ]]; then
+        cp -f "\${tmp_clone}/\${f}" "\${INSTALL_DIR}/\${f}"
+      fi
+    done
+
+    rm -rf "\${tmp_clone}"
+    trap - EXIT
+    ok "Legacy installation migrated to git-tracked Stardown repository."
+  fi
+
+  chmod +x "\${INSTALL_DIR}/install.sh" "\${INSTALL_DIR}/update.sh" "\${INSTALL_DIR}/stardown-cli.sh" "\${INSTALL_DIR}/publish-github.sh" 2>/dev/null || true
+}
+
+migrate_env_schema() {
+  if [[ "\${YTDLP_ONLY}" == "true" ]]; then
+    return
+  fi
+
+  local env_file="\${INSTALL_DIR}/.env"
+  local example_file="\${INSTALL_DIR}/.env.example"
+
+  if [[ ! -f "\${env_file}" ]] || [[ ! -f "\${example_file}" ]]; then
+    return
+  fi
+
+  local added_keys=()
+  while IFS= read -r line || [[ -n "\${line}" ]]; do
+    [[ -z "\${line}" ]] && continue
+    [[ "\${line}" =~ ^[[:space:]]*# ]] && continue
+    [[ "\${line}" != *=* ]] && continue
+
+    local key="\${line%%=*}"
+    if ! grep -qE "^\${key}=" "\${env_file}"; then
+      added_keys+=("\${key}")
+      if [[ "\${DRY_RUN}" != "true" ]]; then
+        if [[ \${#added_keys[@]} -eq 1 ]]; then
+          echo "" >> "\${env_file}"
+          echo "# Added automatically by Stardown updater (\$(date +%Y-%m-%d))" >> "\${env_file}"
+        fi
+        echo "\${line}" >> "\${env_file}"
+      fi
+    fi
+  done < "\${example_file}"
+
+  if [[ \${#added_keys[@]} -gt 0 ]]; then
+    if [[ "\${DRY_RUN}" == "true" ]]; then
+      info "[dry-run] Would append new .env keys: \${added_keys[*]}"
+    else
+      chmod 600 "\${env_file}"
+      ok "Migrated .env with new configuration keys: \${added_keys[*]}"
+    fi
+  else
+    ok ".env schema is already up to date."
+  fi
+}
+
+upgrade_python_and_ytdlp() {
+  if [[ "\${DRY_RUN}" == "true" ]]; then
+    info "[dry-run] Would upgrade Python dependencies and latest yt-dlp in \${VENV_DIR}"
+    return
+  fi
+
+  if [[ ! -x "\${VENV_DIR}/bin/python" ]]; then
+    info "Creating Python virtualenv at \${VENV_DIR}..."
+    python3 -m venv "\${VENV_DIR}"
+  fi
+
+  info "Upgrading pip and Python packages..."
+  "\${VENV_DIR}/bin/pip" install --quiet --upgrade pip
+
+  if [[ "\${YTDLP_ONLY}" != "true" ]] && [[ -f "\${INSTALL_DIR}/requirements.txt" ]]; then
+    "\${VENV_DIR}/bin/pip" install --quiet --upgrade -r "\${INSTALL_DIR}/requirements.txt"
+  fi
+
+  info "Upgrading yt-dlp to latest release from https://github.com/yt-dlp/yt-dlp ..."
+  if ! "\${VENV_DIR}/bin/pip" install --quiet --upgrade --force-reinstall "git+https://github.com/yt-dlp/yt-dlp.git"; then
+    warn "GitHub install failed; falling back to PyPI yt-dlp..."
+    "\${VENV_DIR}/bin/pip" install --quiet --upgrade yt-dlp
+  fi
+
+  if ! command -v ffmpeg >/dev/null 2>&1; then
+    warn "FFmpeg not found in PATH. Install ffmpeg for 1080p muxing and MP3 extraction."
+  fi
+  ok "Python dependencies & yt-dlp upgraded."
+}
+
+refresh_cli_and_systemd() {
+  if [[ "\${YTDLP_ONLY}" == "true" ]]; then
+    return
+  fi
+
+  if [[ "\${DRY_RUN}" == "true" ]]; then
+    info "[dry-run] Would refresh \${CLI_BIN} and reload systemd unit \${SERVICE_NAME}"
+    return
+  fi
+
+  if [[ -f "\${INSTALL_DIR}/stardown-cli.sh" ]]; then
+    cp -f "\${INSTALL_DIR}/stardown-cli.sh" "\${CLI_BIN}"
+    chmod +x "\${CLI_BIN}"
+    ok "CLI tool updated at \${CLI_BIN}"
+  fi
+
+  mkdir -p "\${INSTALL_DIR}/data" "\${INSTALL_DIR}/downloads"
+
+  if command -v systemctl >/dev/null 2>&1; then
+    if [[ ! -f "\${SERVICE_FILE}" ]]; then
+      info "Creating missing systemd unit \${SERVICE_FILE}..."
+      cat > "\${SERVICE_FILE}" <<EOF
+[Unit]
+Description=Stardown Telegram yt-dlp Downloader Bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=\${INSTALL_DIR}
+EnvironmentFile=\${INSTALL_DIR}/.env
+ExecStart=\${VENV_DIR}/bin/python \${INSTALL_DIR}/bot.py
+Restart=always
+RestartSec=5
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+EOF
+      systemctl enable "\${SERVICE_NAME}" >/dev/null 2>&1 || true
+    fi
+    systemctl daemon-reload
+  fi
+}
+
+restart_service() {
+  if [[ "\${NO_RESTART}" == "true" ]]; then
+    info "Skipping service restart (--no-restart)."
+    return
+  fi
+  if [[ "\${DRY_RUN}" == "true" ]]; then
+    info "[dry-run] Would restart \${SERVICE_NAME}"
+    return
+  fi
+
+  if command -v systemctl >/dev/null 2>&1 && systemctl list-unit-files | grep -q "^\${SERVICE_NAME}"; then
+    info "Restarting \${SERVICE_NAME}..."
+    systemctl restart "\${SERVICE_NAME}"
+    sleep 1
+    if systemctl is-active --quiet "\${SERVICE_NAME}"; then
+      ok "Service \${SERVICE_NAME} is active and running."
+    else
+      warn "Service \${SERVICE_NAME} did not report active. Check logs with: stardown logs errors"
+    fi
+  else
+    warn "systemd service \${SERVICE_NAME} not found; restart Stardown manually if using Docker or screen/tmux."
+  fi
+}
+
+main() {
+  local raw_args=("\$@")
+  parse_args "\$@"
+  detect_install_dir
+  detect_venv_dir
+
+  echo -e "\${CYAN}\${BOLD}"
+  echo "============================================================"
+  echo "   Stardown Quick Updater  (Legacy & Current Versions)"
+  echo "============================================================"
+  echo -e "\${NC}"
+
+  if [[ ! -d "\${INSTALL_DIR}" ]]; then
+    err "Stardown installation not found at \${INSTALL_DIR}."
+    echo "If this is a fresh server, run the one-line installer instead:"
+    echo "  bash <(curl -fsSL https://raw.githubusercontent.com/\${REPO_USER}/\${REPO_NAME}/\${REPO_BRANCH}/install.sh)"
+    exit 1
+  fi
+
+  # Respect saved GITHUB_BRANCH in .env if user did not pass --branch explicitly
+  local env_branch
+  env_branch="\$(get_env_val GITHUB_BRANCH)"
+  if [[ -n "\${env_branch}" ]] && [[ "\${BRANCH_EXPLICIT}" != "true" ]] && [[ -z "\${STARDOWN_GITHUB_BRANCH:-}" ]]; then
+    REPO_BRANCH="\${env_branch}"
+  fi
+
+  require_root_if_needed "\${raw_args[@]+"\${raw_args[@]}"}"
+
+  local old_commit="legacy-nogit"
+  [[ -d "\${INSTALL_DIR}/.git" ]] && old_commit="\$(git -C "\${INSTALL_DIR}" rev-parse --short HEAD 2>/dev/null || echo 'unknown')"
+  local old_ytdlp="not-installed"
+  [[ -x "\${VENV_DIR}/bin/yt-dlp" ]] && old_ytdlp="\$("\${VENV_DIR}/bin/yt-dlp" --version 2>/dev/null || echo 'unknown')"
+
+  info "Install dir : \${INSTALL_DIR}"
+  info "Virtualenv  : \${VENV_DIR}"
+  info "Source repo : \${REPO_USER}/\${REPO_NAME} (branch: \${REPO_BRANCH})"
+  info "Current ver : commit=\${old_commit}, yt-dlp=\${old_ytdlp}"
+
+  create_pre_update_backup
+  sync_repo_code
+  migrate_env_schema
+  upgrade_python_and_ytdlp
+  refresh_cli_and_systemd
+  restart_service
+
+  if [[ "\${DRY_RUN}" == "true" ]]; then
+    echo ""
+    ok "Dry run complete. No files were modified."
+    exit 0
+  fi
+
+  local new_commit="unknown"
+  [[ -d "\${INSTALL_DIR}/.git" ]] && new_commit="\$(git -C "\${INSTALL_DIR}" rev-parse --short HEAD 2>/dev/null || echo 'unknown')"
+  local new_ytdlp="unknown"
+  [[ -x "\${VENV_DIR}/bin/yt-dlp" ]] && new_ytdlp="\$("\${VENV_DIR}/bin/yt-dlp" --version 2>/dev/null || echo 'unknown')"
+
+  echo ""
+  echo -e "\${GREEN}\${BOLD}=== Stardown Upgrade Complete ===\${NC}"
+  echo "  Commit  : \${old_commit} -> \${new_commit}"
+  echo "  yt-dlp  : \${old_ytdlp} -> \${new_ytdlp}"
+  echo "  CLI     : \${CLI_BIN}"
+  echo "  Backup  : \${BACKUP_ARCHIVE}"
+  echo ""
+  echo "Verify health with:  stardown doctor"
+  echo "Watch live logs   :  stardown logs"
+}
+
+main "\$@"
 `;
 }
 
@@ -1172,11 +1746,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import socket
 import subprocess
 import sys
 import uuid
 from dataclasses import dataclass
 from typing import Final
+from urllib.parse import urlparse
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction
@@ -1472,12 +2048,46 @@ class StardownBot:
             if result:
                 self.extractor.cleanup(result.work_dir)
 
+    @staticmethod
+    def _is_endpoint_reachable(url: str, timeout: float = 2.5) -> bool:
+        try:
+            parsed = urlparse(url)
+            host = parsed.hostname
+            if not host:
+                return False
+            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            with socket.create_connection((host, port), timeout=timeout):
+                return True
+        except OSError:
+            return False
+
+    @staticmethod
+    def _normalize_local_api_urls(raw_url: str) -> tuple[str, str]:
+        # python-telegram-bot concatenates base_url + token directly (no trailing slash)
+        base = raw_url.strip().rstrip("/")
+        if not base.endswith("/bot"):
+            base = f"{base}/bot"
+        file_base = f"{base[:-4]}/file/bot"
+        return base, file_base
+
     def build_application(self) -> Application:
         builder = Application.builder().token(self.settings.bot_token)
         if self.settings.bot_api_mode == "local_api" and self.settings.local_bot_api_url:
-            base = self.settings.local_bot_api_url.rstrip("/")
-            builder = builder.base_url(f"{base}/").local_mode(True)
-        if self.settings.proxy_url:
+            base, file_base = self._normalize_local_api_urls(self.settings.local_bot_api_url)
+            if self._is_endpoint_reachable(base):
+                builder = builder.base_url(base).base_file_url(file_base).local_mode(True)
+            else:
+                logger.warning(
+                    "Local Bot API at %s is unreachable (connection refused). "
+                    "Falling back to Standard Telegram Bot API (50MB). "
+                    "Start telegram-bot-api on port 8081 or run: stardown mode standard",
+                    base,
+                )
+                self.settings.bot_api_mode = "standard"
+                self.settings.max_file_size_mb = min(self.settings.max_file_size_mb, 50)
+                if self.settings.proxy_url:
+                    builder = builder.proxy(self.settings.proxy_url).get_updates_proxy(self.settings.proxy_url)
+        elif self.settings.proxy_url:
             builder = builder.proxy(self.settings.proxy_url).get_updates_proxy(self.settings.proxy_url)
 
         app = builder.build()
@@ -1496,7 +2106,7 @@ def main() -> None:
     bot = StardownBot(settings)
     app = bot.build_application()
     logger.info("Stardown bot is running (mode=%s, max=%dMB)", settings.bot_api_mode, settings.max_file_size_mb)
-    app.run_polling(drop_pending_updates=True)
+    app.run_polling(drop_pending_updates=True, bootstrap_retries=-1)
 
 
 if __name__ == "__main__":
@@ -1636,6 +2246,8 @@ function generateReadme(config: StardownConfig): string {
   const branch = config.branch.trim() || 'main';
   const installCmd = buildInstallCommand(config);
   const wgetCmd = buildWgetInstallCommand(config);
+  const updateCmd = buildUpdateCommand(config);
+  const wgetUpdateCmd = buildWgetUpdateCommand(config);
   const repoUrl = buildGitHubRepoUrl(config);
   const maxMb = getMaxFileSizeMb(config.botApiMode);
 
@@ -1665,6 +2277,7 @@ function generateReadme(config: StardownConfig): string {
 | **نوار پیشرفت زنده** | نمایش درصد پیشرفت، سرعت لحظه‌ای و زمان باقی‌مانده دانلود به‌صورت کنترل‌شده (بدون محدودیت Rate-Limit تلگرام) |
 | **حالت استاندارد و ۲ گیگابایتی** | پشتیبانی از API استاندارد تلگرام (تا ۵۰ مگابایت) و حالت \`Local Bot API\` (تا ۲ گیگابایت) |
 | **نصاب تک‌دستوره هوشمند** | نصب خودکار \`python3\`، \`venv\`، \`ffmpeg\`، \`git\`، آخرین نسخه \`yt-dlp\`، دریافت و اعتبارسنجی آنلاین توکن تلگرام و راه‌اندازی سرویس دائمی \`systemd\` |
+| **آپدیتر سریع نسخه‌های قدیمی** | ارتقای ایمن نسخه‌های قدیمی (حتی بدون git) با لینک تک‌خطی \`update.sh\`، بکاپ خودکار \`.env\` و کوکی‌ها، و مهاجرت تنظیمات جدید بدون حذف توکن |
 | **ابزار خط فرمان \`stardown\`** | منوی تعاملی، عیب‌یابی ۸ موردی (\`doctor\`)، تست زنده لینک (\`test\`)، مدیریت پروکسی و کوکی، پشتیبان‌گیری و بروزرسانی تک‌دستوره |
 | **پروکسی، کوکی و کنترل دسترسی** | پشتیبانی کامل از پروکسی \`HTTP/SOCKS5\`، فایل \`cookies.txt\`، عضویت اجباری کانال، لیست مجاز کاربران (Whitelist) و آپدیت روزانه \`yt-dlp\` |
 
@@ -1693,6 +2306,31 @@ ${wgetCmd}
 3. ساخت محیط ایزوله پایتون (\`.venv\`) و نصب مستقیم آخرین نسخه **yt-dlp** از \`https://github.com/yt-dlp/yt-dlp.git\`.
 4. دریافت تعاملی پیش‌نیازهای تلگرام (پروکسی اختیاری، \`BOT_TOKEN\` با تست زنده \`getMe\`، آیدی عددی ادمین‌ها، کانال عضویت اجباری و حالت ${maxMb}MB) و ذخیره امن در \`/opt/stardown/.env\` با سطح دسترسی \`chmod 600\`.
 5. ساخت و فعال‌سازی سرویس دائمی \`stardown.service\`، تنظیم Cron روزانه آپدیت \`yt-dlp\` و نصب ابزار CLI در \`/usr/local/bin/stardown\`.
+
+---
+
+## آپدیت سریع نسخه‌های قدیمی (Quick Updater)
+
+اگر نسخه قدیمی Stardown روی سرور شما نصب است (حتی اگر ابزار CLI جدید را نداشته باشد یا بدون git نصب شده باشد)، با یک دستور به‌صورت ایمن به آخرین نسخه ارتقا دهید:
+
+**با \`curl\` (پیشنهادی):**
+
+\`\`\`bash
+${updateCmd}
+\`\`\`
+
+**با \`wget\`:**
+
+\`\`\`bash
+${wgetUpdateCmd}
+\`\`\`
+
+**سوییچ‌های کاربردی \`update.sh\`:**
+- پیش‌نمایش بدون تغییر فایل‌ها: \`bash <(curl -fsSL https://raw.githubusercontent.com/${user}/${repo}/${branch}/update.sh) --dry-run\`
+- آپدیت سریع فقط \`yt-dlp\`: \`bash <(curl -fsSL https://raw.githubusercontent.com/${user}/${repo}/${branch}/update.sh) --ytdlp-only\`
+- مسیر نصب سفارشی: \`bash <(curl -fsSL https://raw.githubusercontent.com/${user}/${repo}/${branch}/update.sh) --dir /custom/path\`
+
+> آپدیتر پیش از هر تغییر، بکاپ امن (\`chmod 600\`) از \`.env\` و \`cookies.txt\` در \`/var/backups/stardown/\` می‌گیرد، متغیرهای جدید \`.env\` را بدون پاک کردن توکن فعلی اضافه می‌کند، \`yt-dlp\` و ابزار \`stardown\` CLI را بروزرسانی کرده و سرویس را ری‌استارت می‌کند.
 
 ---
 
@@ -1781,6 +2419,7 @@ docker compose up -d --build
 \`\`\`text
 ${repo}/
 ├── install.sh           # نصاب تک‌دستوره تعاملی لینوکس
+├── update.sh            # آپدیتر تک‌دستوره و امن برای نسخه‌های قدیمی و جدید
 ├── stardown-cli.sh      # ابزار CLI مدیریت سرور (/usr/local/bin/stardown)
 ├── publish-github.sh    # اسکریپت ساخت و انتشار خودکار مخزن روی گیت‌هاب
 ├── bot.py               # هسته بات تلگرام، کیبورد انتخاب کیفیت و پنل ادمین
@@ -1844,6 +2483,13 @@ export function generateStardownRepository(config: StardownConfig): GeneratedRep
       summary: 'نصاب تک‌دستوره تعاملی لینوکس (نصب پیش‌نیازها، کلون گیت‌هاب، دریافت توکن تلگرام و ساخت سرویس systemd)',
       executable: true,
       content: generateInstallSh(config),
+    },
+    {
+      path: 'update.sh',
+      language: 'bash',
+      summary: 'آپدیتر تک‌دستوره و ایمن برای نسخه‌های قدیمی و جدید (بکاپ خودکار .env، مهاجرت تنظیمات، آپدیت yt-dlp و CLI)',
+      executable: true,
+      content: generateUpdateSh(config),
     },
     {
       path: 'stardown-cli.sh',

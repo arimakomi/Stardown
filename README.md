@@ -24,6 +24,7 @@
 | **نوار پیشرفت زنده** | نمایش درصد پیشرفت، سرعت لحظه‌ای و زمان باقی‌مانده دانلود به‌صورت کنترل‌شده (بدون محدودیت Rate-Limit تلگرام) |
 | **حالت استاندارد و ۲ گیگابایتی** | پشتیبانی از API استاندارد تلگرام (تا ۵۰ مگابایت) و حالت `Local Bot API` (تا ۲ گیگابایت) |
 | **نصاب تک‌دستوره هوشمند** | نصب خودکار `python3`، `venv`، `ffmpeg`، `git`، آخرین نسخه `yt-dlp`، دریافت و اعتبارسنجی آنلاین توکن تلگرام و راه‌اندازی سرویس دائمی `systemd` |
+| **آپدیتر سریع نسخه‌های قدیمی** | ارتقای ایمن نسخه‌های قدیمی (حتی بدون git) با لینک تک‌خطی `update.sh`، بکاپ خودکار `.env` و کوکی‌ها، و مهاجرت تنظیمات جدید بدون حذف توکن |
 | **ابزار خط فرمان `stardown`** | منوی تعاملی، عیب‌یابی ۸ موردی (`doctor`)، تست زنده لینک (`test`)، مدیریت پروکسی و کوکی، پشتیبان‌گیری و بروزرسانی تک‌دستوره |
 | **پروکسی، کوکی و کنترل دسترسی** | پشتیبانی کامل از پروکسی `HTTP/SOCKS5`، فایل `cookies.txt`، عضویت اجباری کانال، لیست مجاز کاربران (Whitelist) و آپدیت روزانه `yt-dlp` |
 
@@ -52,6 +53,31 @@ bash <(wget -qO- https://raw.githubusercontent.com/arimakomi/Stardown/main/insta
 3. ساخت محیط ایزوله پایتون (`.venv`) و نصب مستقیم آخرین نسخه **yt-dlp** از `https://github.com/yt-dlp/yt-dlp.git`.
 4. دریافت تعاملی پیش‌نیازهای تلگرام (پروکسی اختیاری، `BOT_TOKEN` با تست زنده `getMe`، آیدی عددی ادمین‌ها، کانال عضویت اجباری و حالت 50MB) و ذخیره امن در `/opt/stardown/.env` با سطح دسترسی `chmod 600`.
 5. ساخت و فعال‌سازی سرویس دائمی `stardown.service`، تنظیم Cron روزانه آپدیت `yt-dlp` و نصب ابزار CLI در `/usr/local/bin/stardown`.
+
+---
+
+## آپدیت سریع نسخه‌های قدیمی (Quick Updater)
+
+اگر نسخه قدیمی Stardown روی سرور شما نصب است (حتی اگر ابزار CLI جدید را نداشته باشد یا بدون git نصب شده باشد)، با یک دستور به‌صورت ایمن به آخرین نسخه ارتقا دهید:
+
+**با `curl` (پیشنهادی):**
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/arimakomi/Stardown/main/update.sh)
+```
+
+**با `wget`:**
+
+```bash
+bash <(wget -qO- https://raw.githubusercontent.com/arimakomi/Stardown/main/update.sh)
+```
+
+**سوییچ‌های کاربردی `update.sh`:**
+- پیش‌نمایش بدون تغییر فایل‌ها: `bash <(curl -fsSL https://raw.githubusercontent.com/arimakomi/Stardown/main/update.sh) --dry-run`
+- آپدیت سریع فقط `yt-dlp`: `bash <(curl -fsSL https://raw.githubusercontent.com/arimakomi/Stardown/main/update.sh) --ytdlp-only`
+- مسیر نصب سفارشی: `bash <(curl -fsSL https://raw.githubusercontent.com/arimakomi/Stardown/main/update.sh) --dir /custom/path`
+
+> آپدیتر پیش از هر تغییر، بکاپ امن (`chmod 600`) از `.env` و `cookies.txt` در `/var/backups/stardown/` می‌گیرد، متغیرهای جدید `.env` را بدون پاک کردن توکن فعلی اضافه می‌کند، `yt-dlp` و ابزار `stardown` CLI را بروزرسانی کرده و سرویس را ری‌استارت می‌کند.
 
 ---
 
@@ -140,6 +166,7 @@ docker compose up -d --build
 ```text
 Stardown/
 ├── install.sh           # نصاب تک‌دستوره تعاملی لینوکس
+├── update.sh            # آپدیتر تک‌دستوره و امن برای نسخه‌های قدیمی و جدید
 ├── stardown-cli.sh      # ابزار CLI مدیریت سرور (/usr/local/bin/stardown)
 ├── publish-github.sh    # اسکریپت ساخت و انتشار خودکار مخزن روی گیت‌هاب
 ├── bot.py               # هسته بات تلگرام، کیبورد انتخاب کیفیت و پنل ادمین
