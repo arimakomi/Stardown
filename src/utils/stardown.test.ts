@@ -272,6 +272,9 @@ test('workspace root contains ready-to-push Stardown files for arimakomi/Stardow
   assert.match(botContent, /download_done/);
   assert.match(botContent, /message_thread_id/);
   assert.match(botContent, /WidgetMessenger/);
+  assert.match(botContent, /PROBE_WIDGET_HTML/);
+  assert.match(botContent, /render_probe_fallback_html/);
+  assert.match(botContent, /_upload_heartbeat/);
   assert.match(botContent, /_get_bot_mention/);
   assert.match(botContent, /except \(TimedOut, TimeoutError\):/);
   assert.match(botContent, /"read_timeout": 600/);
@@ -287,6 +290,8 @@ test('workspace root contains ready-to-push Stardown files for arimakomi/Stardow
   assert.match(widgetsContent, /TelegramWidget/);
   assert.match(widgetsContent, /chatDataChanged/);
   assert.match(widgetsContent, /--tg-theme-/);
+  assert.match(widgetsContent, /PROBE_WIDGET_HTML/);
+  assert.match(widgetsContent, /render_probe_fallback_html/);
   assert.match(widgetsContent, /data-st=probing/);
   assert.match(widgetsContent, /data-st=processing/);
   assert.match(widgetsContent, /data-st=uploading/);
@@ -303,6 +308,11 @@ test('workspace root contains ready-to-push Stardown files for arimakomi/Stardow
   assert.match(downloaderContent, /"buffersize": 262144/);
   assert.match(downloaderContent, /"throttledratelimit": 100_000/);
   assert.match(downloaderContent, /"continuedl": True/);
+  assert.match(downloaderContent, /--lowest-speed-limit=25K/);
+  assert.match(downloaderContent, /--stream-piece-selector=geom/);
+  assert.match(downloaderContent, /-nostdin/);
+  assert.match(downloaderContent, /"-threads", "0"/);
+  assert.match(downloaderContent, /needs_ffmpeg/);
   assert.match(downloaderContent, /LiveProgressTracker/);
   assert.match(downloaderContent, /parse_aria2_progress/);
   assert.match(downloaderContent, /_aria2_fetch_stream/);
@@ -379,7 +389,7 @@ assert config.Settings(proxy_url="socks5://127.0.0.1:1080", ytdlp_proxy_url="dir
 assert config.Settings().group_auto_download is True
 
 import widgets
-for name in ("WELCOME_WIDGET_HTML", "MEDIA_PREVIEW_WIDGET_HTML", "PROGRESS_WIDGET_HTML", "STATS_WIDGET_HTML", "HELP_WIDGET_HTML"):
+for name in ("WELCOME_WIDGET_HTML", "PROBE_WIDGET_HTML", "MEDIA_PREVIEW_WIDGET_HTML", "PROGRESS_WIDGET_HTML", "STATS_WIDGET_HTML", "HELP_WIDGET_HTML"):
     tpl = getattr(widgets, name)
     raw_bytes = tpl.encode("utf-8")
     gz_bytes = gzip.compress(raw_bytes)
@@ -387,6 +397,15 @@ for name in ("WELCOME_WIDGET_HTML", "MEDIA_PREVIEW_WIDGET_HTML", "PROGRESS_WIDGE
     assert len(gz_bytes) < 4096, f"Widget {name} exceeds 4KB compressed limit: {len(gz_bytes)}"
     assert "TelegramWidget" in tpl and "chatDataChanged" in tpl and "--tg-theme-" in tpl and "<svg" in tpl
     assert "yt-dlp" not in tpl.lower() and "ffmpeg" not in tpl.lower()
+
+# Verify dedicated quality-scanning widget & fallback show ZERO download progress/steps UI
+assert "در حال شناسایی کیفیت‌ها" in widgets.PROBE_WIDGET_HTML
+assert "مرحله" not in widgets.PROBE_WIDGET_HTML and "سرعت" not in widgets.PROBE_WIDGET_HTML
+scan_html = widgets.render_probe_fallback_html({"status": "scanning"})
+assert "در حال شناسایی کیفیت‌ها" in scan_html
+assert "در حال دانلود" not in scan_html and "مرحله" not in scan_html and "سرعت" not in scan_html and "٪" not in scan_html
+scan_err_html = widgets.render_probe_fallback_html({"status": "error", "detail": "لینک خصوصی است"})
+assert "عدم امکان شناسایی کیفیت‌ها" in scan_err_html and "لینک خصوصی است" in scan_err_html
 
 # Verify each progress stage renders a distinct rich card with step rail & stage-appropriate metrics
 probe_html = widgets.render_progress_fallback_html({"stage": "probing", "title": "کلیپ", "pct": 20})

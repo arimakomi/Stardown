@@ -720,13 +720,15 @@ class StardownExtractor:
         cmd = [
             aria2_bin,
             "--continue=true",
-            "--max-connection-per-server=16",
-            "--split=16",
-            "--min-split-size=1M",
+            "--max-connection-per-server=8",
+            "--split=8",
+            "--min-split-size=2M",
+            "--stream-piece-selector=geom",
+            "--lowest-speed-limit=25K",
             "--max-tries=5",
             "--retry-wait=1",
-            "--timeout=20",
-            "--connect-timeout=15",
+            "--timeout=10",
+            "--connect-timeout=8",
             "--file-allocation=none",
             "--allow-overwrite=true",
             "--auto-file-renaming=false",
@@ -752,6 +754,7 @@ class StardownExtractor:
 
         proc = subprocess.Popen(
             cmd,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             bufsize=0,
@@ -781,7 +784,7 @@ class StardownExtractor:
                         continue
                     last_emit = now
                     dl_b, tot_b, local_pct, spd_bps, eta_sec = parsed
-                    overall_pct = min(99.0, max(1.0, pct_start + (local_pct / 100.0) * pct_span))
+                    overall_pct = min(98.0, max(1.0, pct_start + (local_pct / 100.0) * pct_span))
                     dl_txt = format_bytes_human(dl_b)
                     tot_txt = format_bytes_human(tot_b)
                     emit_fn(
@@ -794,10 +797,10 @@ class StardownExtractor:
                             downloaded_text=dl_txt,
                             title=title,
                             platform=platform,
-                            detail=f"دریافت‌شده: {dl_txt} از {tot_txt} (اتصال پرسرعت ۱۶ کاناله)",
+                            detail=f"دریافت‌شده: {dl_txt} از {tot_txt} (اتصال پرسرعت چندکاناله)",
                         )
                     )
-            rc = proc.wait(timeout=30)
+            rc = proc.wait(timeout=20)
         except Exception:
             proc.kill()
             proc.wait()
@@ -900,18 +903,20 @@ class StardownExtractor:
             downloaded_paths.append(path)
 
         total_disk = sum(p.stat().st_size for p in downloaded_paths)
-        emit_fn(
-            ProgressUpdate(
-                stage="processing",
-                pct=100.0,
-                speed="—",
-                eta="چند لحظه",
-                size_text=format_bytes_human(total_disk),
-                title=title,
-                platform=platform,
-                detail="در حال ادغام هوشمند و بهینه‌سازی پخش فوری...",
+        needs_ffmpeg = is_audio or len(downloaded_paths) == 2
+        if needs_ffmpeg:
+            emit_fn(
+                ProgressUpdate(
+                    stage="processing",
+                    pct=100.0,
+                    speed="—",
+                    eta="چند لحظه",
+                    size_text=format_bytes_human(total_disk),
+                    title=title,
+                    platform=platform,
+                    detail="در حال ادغام سریع صدا و تصویر...",
+                )
             )
-        )
 
         if is_audio:
             audio_fmt = self.settings.audio_format
@@ -922,67 +927,95 @@ class StardownExtractor:
                 else (["-c:a", "libopus", "-b:a", "192k"] if audio_fmt == "opus" else ["-c:a", "aac", "-b:a", "192k"])
             )
             subprocess.run(
-                [ffmpeg_bin, "-y", "-loglevel", "error", "-i", str(downloaded_paths[0]), "-vn", *codec_args, str(out_file)],
+                [
+                    ffmpeg_bin,
+                    "-y",
+                    "-nostdin",
+                    "-loglevel",
+                    "error",
+                    "-threads",
+                    "0",
+                    "-i",
+                    str(downloaded_paths[0]),
+                    "-vn",
+                    *codec_args,
+                    str(out_file),
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
                 check=True,
                 timeout=180,
             )
         elif len(downloaded_paths) == 2:
             out_file = work_dir / "output.mp4"
-            # Fast stream copy first; if audio codec is Opus/WebM, transcode audio only to AAC
+            # Skip slow second-pass +faststart disk rewrite on large files (>25MB) so merge finishes in <0.5s
+            faststart_args = ["-movflags", "+faststart"] if total_disk <= 25 * 1024 * 1024 else []
             remux = subprocess.run(
                 [
                     ffmpeg_bin,
                     "-y",
+                    "-nostdin",
                     "-loglevel",
                     "error",
+                    "-threads",
+                    "0",
                     "-i",
                     str(downloaded_paths[0]),
                     "-i",
                     str(downloaded_paths[1]),
+                    "-map",
+                    "0:v:0",
+                    "-map",
+                    "1:a:0",
                     "-c",
                     "copy",
-                    "-movflags",
-                    "+faststart",
+                    "-shortest",
+                    *faststart_args,
                     str(out_file),
                 ],
-                timeout=180,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                timeout=120,
             )
             if remux.returncode != 0 or not out_file.exists() or out_file.stat().st_size == 0:
                 subprocess.run(
                     [
                         ffmpeg_bin,
                         "-y",
+                        "-nostdin",
                         "-loglevel",
                         "error",
+                        "-threads",
+                        "0",
                         "-i",
                         str(downloaded_paths[0]),
                         "-i",
                         str(downloaded_paths[1]),
+                        "-map",
+                        "0:v:0",
+                        "-map",
+                        "1:a:0",
                         "-c:v",
                         "copy",
                         "-c:a",
                         "aac",
                         "-b:a",
-                        "192k",
-                        "-movflags",
-                        "+faststart",
+                        "128k",
+                        "-shortest",
+                        *faststart_args,
                         str(out_file),
                     ],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
                     check=True,
-                    timeout=240,
+                    timeout=180,
                 )
         else:
-            src = downloaded_paths[0]
-            if src.suffix.lower() == ".mp4" and ffmpeg_bin:
-                out_file = work_dir / "output.mp4"
-                remux = subprocess.run(
-                    [ffmpeg_bin, "-y", "-loglevel", "error", "-i", str(src), "-c", "copy", "-movflags", "+faststart", str(out_file)],
-                    timeout=120,
-                )
-                if remux.returncode != 0 or not out_file.exists() or out_file.stat().st_size == 0:
-                    out_file = src
-            else:
-                out_file = src
+            # Single progressive file: ZERO FFmpeg copy/remux overhead -> instant handoff to Telegram upload!
+            out_file = downloaded_paths[0]
 
         return DownloadResult(
             file_path=out_file,
@@ -1033,17 +1066,19 @@ class StardownExtractor:
                     if upd is not None:
                         _emit(upd)
                 elif st == "finished":
+                    # Do NOT jump prematurely to 100% processing when video finishes before audio stream starts
                     total = status.get("total_bytes") or status.get("downloaded_bytes") or 0
                     _emit(
                         ProgressUpdate(
-                            stage="processing",
-                            pct=100.0,
-                            speed="—",
+                            stage="downloading",
+                            pct=98.0,
+                            speed="تکمیل جریان",
                             eta="چند لحظه",
                             size_text=format_bytes_human(total),
+                            downloaded_text=format_bytes_human(total),
                             title=resolved_title,
                             platform=resolved_platform,
-                            detail="دریافت کامل شد؛ در حال ادغام و بهینه‌سازی نهایی...",
+                            detail="دریافت جریان کامل شد؛ آماده‌سازی مرحله بعد...",
                         )
                     )
 
@@ -1057,12 +1092,12 @@ class StardownExtractor:
                             eta="چند لحظه",
                             title=resolved_title,
                             platform=resolved_platform,
-                            detail="در حال آماده‌سازی نهایی برای پخش روان در تلگرام...",
+                            detail="در حال ادغام سریع صدا و تصویر...",
                         )
                     )
 
             def _run() -> DownloadResult:
-                # Try 16-connection aria2c turbo engine first for direct HTTP/HTTPS streams
+                # Try multi-connection aria2c turbo engine first for direct HTTP/HTTPS streams
                 try:
                     turbo_res = self._try_turbo_aria2_download(
                         url,
@@ -1094,7 +1129,7 @@ class StardownExtractor:
                     "outtmpl": str(work_dir / "%(title).70s.%(ext)s"),
                     "merge_output_format": None if is_audio else "mp4",
                     "postprocessors": postprocessors,
-                    "postprocessor_args": {} if is_audio else {"merger": ["-movflags", "+faststart"]},
+                    "postprocessor_args": {} if is_audio else {"merger": ["-threads", "0"]},
                     "progress_hooks": [_progress_hook],
                     "postprocessor_hooks": [_post_hook],
                     "max_filesize": self.settings.max_file_size_mb * 1024 * 1024,
@@ -1179,6 +1214,7 @@ kept well below Telegram's 32KB uncompressed / 4KB compressed limits.
 
 from __future__ import annotations
 
+import asyncio
 import html as html_lib
 import json
 import logging
@@ -1328,6 +1364,27 @@ MEDIA_PREVIEW_WIDGET_HTML = (
     "</script></body></html>"
 )
 
+PROBE_WIDGET_HTML = (
+    "<!doctype html><html lang='fa' dir='rtl'><head><meta charset='utf-8'>"
+    f"<style>{_SHARED_CSS}</style></head><body><div class='shell' id='sh' data-st='probing'>"
+    "<div class='head'><div class='brand'><span class='ico'>"
+    "<svg width='15' height='15' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2.3'><circle cx='11' cy='11' r='7'/><path d='m20 20-3.5-3.5'/></svg>"
+    "</span><span id='hdr'>در حال شناسایی کیفیت‌ها...</span></div>"
+    "<span class='pill'><span class='pulse' id='dot'></span><span id='badge'>اسکن لینک</span></span></div>"
+    "<p class='ttl' id='ttl'>در حال دریافت لیست کیفیت‌ها و فرمت‌های موجود...</p>"
+    "<div class='foot' id='det'>لطفاً چند لحظه صبر کنید تا گزینه‌های انتخاب کیفیت آماده شوند.</div>"
+    "</div><script>"
+    f"{_DATA_HELPER_JS}"
+    "bind(function(){var d=readData();var err=d.status==='error';"
+    "document.getElementById('sh').setAttribute('data-st',err?'error':'probing');"
+    "document.getElementById('hdr').textContent=err?'عدم شناسایی کیفیت‌ها':'در حال شناسایی کیفیت‌ها...';"
+    "document.getElementById('badge').textContent=err?'ناموفق':'اسکن لینک';"
+    "document.getElementById('dot').style.display=err?'none':'inline-block';"
+    "if(d.title)document.getElementById('ttl').textContent=d.title;"
+    "if(d.detail)document.getElementById('det').textContent=d.detail;});"
+    "</script></body></html>"
+)
+
 PROGRESS_WIDGET_HTML = (
     "<!doctype html><html lang='fa' dir='rtl'><head><meta charset='utf-8'>"
     f"<style>{_SHARED_CSS}</style></head><body><div class='shell' id='sh' data-st='probing'>"
@@ -1424,6 +1481,23 @@ HELP_WIDGET_HTML = (
 
 def esc(text: str) -> str:
     return html_lib.escape(text or "", quote=True)
+
+
+def render_probe_fallback_html(data: dict[str, Any]) -> str:
+    """Dedicated quality-scanning message with ZERO download progress UI."""
+    if data.get("status") == "error":
+        detail = esc(str(data.get("detail", "دریافت اطلاعات لینک با خطا مواجه شد.")))
+        return (
+            "❌ <b>عدم امکان شناسایی کیفیت‌ها</b>\\n\\n"
+            f"<blockquote>╭ <b>خطا در بررسی لینک</b>\\n"
+            f"╰ ⚠️ علت: <i>{detail}</i></blockquote>"
+        )
+    return (
+        "🔍 <b>در حال شناسایی کیفیت‌ها...</b>\\n\\n"
+        "<blockquote>╭ <b>بررسی لینک ارسالی</b>\\n"
+        "├ 🎞 در حال دریافت لیست کیفیت‌ها و فرمت‌های موجود...\\n"
+        "╰ ⏳ لطفاً چند لحظه صبر کنید...</blockquote>"
+    )
 
 
 def render_progress_fallback_html(data: dict[str, Any]) -> str:
@@ -1738,29 +1812,42 @@ class WidgetMessenger:
                 "message_id": handle.message_id,
                 "chat_data": json.dumps(data, ensure_ascii=False),
             }
+            for attempt in range(2 if force else 1):
+                try:
+                    await bot.do_api_request("editMessageWidgetData", api_kwargs=payload)
+                    return
+                except RetryAfter as exc:
+                    wait_s = float(exc.retry_after)
+                    self._chat_cooldown_until[handle.chat_id] = time.monotonic() + wait_s + 0.5
+                    if force and attempt == 0 and wait_s <= 4.0:
+                        await asyncio.sleep(wait_s + 0.2)
+                        continue
+                    return
+                except TelegramError as exc:
+                    logger.debug("editMessageWidgetData skipped: %s", exc)
+                    return
+
+        for attempt in range(2 if force else 1):
             try:
-                await bot.do_api_request("editMessageWidgetData", api_kwargs=payload)
+                await bot.edit_message_text(
+                    chat_id=handle.chat_id,
+                    message_id=handle.message_id,
+                    text=fallback_html,
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=reply_markup,
+                    disable_web_page_preview=True,
+                )
                 return
             except RetryAfter as exc:
-                self._chat_cooldown_until[handle.chat_id] = now + float(exc.retry_after) + 0.5
+                wait_s = float(exc.retry_after)
+                self._chat_cooldown_until[handle.chat_id] = time.monotonic() + wait_s + 0.5
+                if force and attempt == 0 and wait_s <= 4.0:
+                    await asyncio.sleep(wait_s + 0.2)
+                    continue
                 return
             except TelegramError as exc:
-                logger.debug("editMessageWidgetData skipped: %s", exc)
+                logger.debug("edit_message_text skipped: %s", exc)
                 return
-
-        try:
-            await bot.edit_message_text(
-                chat_id=handle.chat_id,
-                message_id=handle.message_id,
-                text=fallback_html,
-                parse_mode=ParseMode.HTML,
-                reply_markup=reply_markup,
-                disable_web_page_preview=True,
-            )
-        except RetryAfter as exc:
-            self._chat_cooldown_until[handle.chat_id] = now + float(exc.retry_after) + 0.5
-        except TelegramError as exc:
-            logger.debug("edit_message_text skipped: %s", exc)
 
     @staticmethod
     async def delete(bot: Bot, handle: WidgetHandle) -> None:
@@ -1825,6 +1912,7 @@ from downloader import (
 from widgets import (
     HELP_WIDGET_HTML,
     MEDIA_PREVIEW_WIDGET_HTML,
+    PROBE_WIDGET_HTML,
     PROGRESS_WIDGET_HTML,
     STATS_WIDGET_HTML,
     WELCOME_WIDGET_HTML,
@@ -1834,6 +1922,7 @@ from widgets import (
     render_help_fallback_html,
     render_media_caption_html,
     render_media_preview_fallback_html,
+    render_probe_fallback_html,
     render_progress_fallback_html,
     render_stats_fallback_html,
     render_welcome_fallback_html,
@@ -2283,21 +2372,16 @@ class StardownBot:
             return
 
         probe_data = {
-            "stage": "probing",
-            "title": "در حال اسکن لینک ارسالی...",
-            "quality": "تحلیل هوشمند",
-            "pct": 18,
-            "speed": "—",
-            "eta": "—",
-            "size": "—",
-            "detail": "در حال دریافت مشخصات و کیفیت‌های موجود...",
+            "status": "scanning",
+            "title": "در حال دریافت لیست کیفیت‌ها و فرمت‌های موجود...",
+            "detail": "لطفاً چند لحظه صبر کنید تا گزینه‌های انتخاب کیفیت آماده شوند.",
         }
         probe_handle = await self.widgets.send(
             context.bot,
             chat.id,
-            PROGRESS_WIDGET_HTML,
+            PROBE_WIDGET_HTML,
             probe_data,
-            render_progress_fallback_html(probe_data),
+            render_probe_fallback_html(probe_data),
             allow_widget=True,
             reply_to_message_id=msg.message_id,
         )
@@ -2307,20 +2391,15 @@ class StardownBot:
         except Exception as exc:
             logger.warning("Probe failed for %s: %s", url, exc)
             err_data = {
-                "stage": "error",
-                "title": "عدم امکان دریافت لینک",
-                "quality": "—",
-                "pct": 100,
-                "speed": "—",
-                "eta": "—",
-                "size": "—",
+                "status": "error",
+                "title": "عدم امکان دریافت مشخصات لینک",
                 "detail": sanitize_user_error(exc),
             }
             await self.widgets.update(
                 context.bot,
                 probe_handle,
                 err_data,
-                render_progress_fallback_html(err_data),
+                render_probe_fallback_html(err_data),
                 force=True,
             )
             return
@@ -2648,20 +2727,24 @@ class StardownBot:
             ext = result.file_path.suffix.lower()
             is_audio_file = result.is_audio or ext in _AUDIO_EXTS
             is_photo_file = (not is_audio_file) and ext in _PHOTO_EXTS
-            try:
-                action_kwargs: dict[str, Any] = {
-                    "chat_id": chat_id,
-                    "action": (
-                        ChatAction.UPLOAD_AUDIO
-                        if is_audio_file
-                        else (ChatAction.UPLOAD_PHOTO if is_photo_file else ChatAction.UPLOAD_VIDEO)
-                    ),
-                }
-                if message_thread_id is not None:
-                    action_kwargs["message_thread_id"] = message_thread_id
-                await bot.send_chat_action(**action_kwargs)
-            except TelegramError:
-                pass
+            action_kwargs: dict[str, Any] = {
+                "chat_id": chat_id,
+                "action": (
+                    ChatAction.UPLOAD_AUDIO
+                    if is_audio_file
+                    else (ChatAction.UPLOAD_PHOTO if is_photo_file else ChatAction.UPLOAD_VIDEO)
+                ),
+            }
+            if message_thread_id is not None:
+                action_kwargs["message_thread_id"] = message_thread_id
+
+            async def _upload_heartbeat() -> None:
+                while True:
+                    try:
+                        await bot.send_chat_action(**action_kwargs)
+                    except TelegramError:
+                        pass
+                    await asyncio.sleep(4.0)
 
             bot_tag = await self._get_bot_mention(bot)
             res_tag = format_resolution_persian(result.height, result.width) or quality_label
@@ -2694,6 +2777,7 @@ class StardownBot:
                 common_send["message_thread_id"] = message_thread_id
 
             upload_timed_out = False
+            hb_task = asyncio.create_task(_upload_heartbeat())
             try:
                 await self._send_media_file(bot, result, common_send)
             except BadRequest as exc:
@@ -2712,6 +2796,8 @@ class StardownBot:
                     url,
                     size_text,
                 )
+            finally:
+                hb_task.cancel()
 
             self.extractor.cleanup(result.work_dir, result.file_path)
 

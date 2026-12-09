@@ -626,13 +626,15 @@ class StardownExtractor:
         cmd = [
             aria2_bin,
             "--continue=true",
-            "--max-connection-per-server=16",
-            "--split=16",
-            "--min-split-size=1M",
+            "--max-connection-per-server=8",
+            "--split=8",
+            "--min-split-size=2M",
+            "--stream-piece-selector=geom",
+            "--lowest-speed-limit=25K",
             "--max-tries=5",
             "--retry-wait=1",
-            "--timeout=20",
-            "--connect-timeout=15",
+            "--timeout=10",
+            "--connect-timeout=8",
             "--file-allocation=none",
             "--allow-overwrite=true",
             "--auto-file-renaming=false",
@@ -658,6 +660,7 @@ class StardownExtractor:
 
         proc = subprocess.Popen(
             cmd,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             bufsize=0,
@@ -687,7 +690,7 @@ class StardownExtractor:
                         continue
                     last_emit = now
                     dl_b, tot_b, local_pct, spd_bps, eta_sec = parsed
-                    overall_pct = min(99.0, max(1.0, pct_start + (local_pct / 100.0) * pct_span))
+                    overall_pct = min(98.0, max(1.0, pct_start + (local_pct / 100.0) * pct_span))
                     dl_txt = format_bytes_human(dl_b)
                     tot_txt = format_bytes_human(tot_b)
                     emit_fn(
@@ -700,10 +703,10 @@ class StardownExtractor:
                             downloaded_text=dl_txt,
                             title=title,
                             platform=platform,
-                            detail=f"دریافت‌شده: {dl_txt} از {tot_txt} (اتصال پرسرعت ۱۶ کاناله)",
+                            detail=f"دریافت‌شده: {dl_txt} از {tot_txt} (اتصال پرسرعت چندکاناله)",
                         )
                     )
-            rc = proc.wait(timeout=30)
+            rc = proc.wait(timeout=20)
         except Exception:
             proc.kill()
             proc.wait()
@@ -806,18 +809,20 @@ class StardownExtractor:
             downloaded_paths.append(path)
 
         total_disk = sum(p.stat().st_size for p in downloaded_paths)
-        emit_fn(
-            ProgressUpdate(
-                stage="processing",
-                pct=100.0,
-                speed="—",
-                eta="چند لحظه",
-                size_text=format_bytes_human(total_disk),
-                title=title,
-                platform=platform,
-                detail="در حال ادغام هوشمند و بهینه‌سازی پخش فوری...",
+        needs_ffmpeg = is_audio or len(downloaded_paths) == 2
+        if needs_ffmpeg:
+            emit_fn(
+                ProgressUpdate(
+                    stage="processing",
+                    pct=100.0,
+                    speed="—",
+                    eta="چند لحظه",
+                    size_text=format_bytes_human(total_disk),
+                    title=title,
+                    platform=platform,
+                    detail="در حال ادغام سریع صدا و تصویر...",
+                )
             )
-        )
 
         if is_audio:
             audio_fmt = self.settings.audio_format
@@ -828,67 +833,95 @@ class StardownExtractor:
                 else (["-c:a", "libopus", "-b:a", "192k"] if audio_fmt == "opus" else ["-c:a", "aac", "-b:a", "192k"])
             )
             subprocess.run(
-                [ffmpeg_bin, "-y", "-loglevel", "error", "-i", str(downloaded_paths[0]), "-vn", *codec_args, str(out_file)],
+                [
+                    ffmpeg_bin,
+                    "-y",
+                    "-nostdin",
+                    "-loglevel",
+                    "error",
+                    "-threads",
+                    "0",
+                    "-i",
+                    str(downloaded_paths[0]),
+                    "-vn",
+                    *codec_args,
+                    str(out_file),
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
                 check=True,
                 timeout=180,
             )
         elif len(downloaded_paths) == 2:
             out_file = work_dir / "output.mp4"
-            # Fast stream copy first; if audio codec is Opus/WebM, transcode audio only to AAC
+            # Skip slow second-pass +faststart disk rewrite on large files (>25MB) so merge finishes in <0.5s
+            faststart_args = ["-movflags", "+faststart"] if total_disk <= 25 * 1024 * 1024 else []
             remux = subprocess.run(
                 [
                     ffmpeg_bin,
                     "-y",
+                    "-nostdin",
                     "-loglevel",
                     "error",
+                    "-threads",
+                    "0",
                     "-i",
                     str(downloaded_paths[0]),
                     "-i",
                     str(downloaded_paths[1]),
+                    "-map",
+                    "0:v:0",
+                    "-map",
+                    "1:a:0",
                     "-c",
                     "copy",
-                    "-movflags",
-                    "+faststart",
+                    "-shortest",
+                    *faststart_args,
                     str(out_file),
                 ],
-                timeout=180,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                timeout=120,
             )
             if remux.returncode != 0 or not out_file.exists() or out_file.stat().st_size == 0:
                 subprocess.run(
                     [
                         ffmpeg_bin,
                         "-y",
+                        "-nostdin",
                         "-loglevel",
                         "error",
+                        "-threads",
+                        "0",
                         "-i",
                         str(downloaded_paths[0]),
                         "-i",
                         str(downloaded_paths[1]),
+                        "-map",
+                        "0:v:0",
+                        "-map",
+                        "1:a:0",
                         "-c:v",
                         "copy",
                         "-c:a",
                         "aac",
                         "-b:a",
-                        "192k",
-                        "-movflags",
-                        "+faststart",
+                        "128k",
+                        "-shortest",
+                        *faststart_args,
                         str(out_file),
                     ],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
                     check=True,
-                    timeout=240,
+                    timeout=180,
                 )
         else:
-            src = downloaded_paths[0]
-            if src.suffix.lower() == ".mp4" and ffmpeg_bin:
-                out_file = work_dir / "output.mp4"
-                remux = subprocess.run(
-                    [ffmpeg_bin, "-y", "-loglevel", "error", "-i", str(src), "-c", "copy", "-movflags", "+faststart", str(out_file)],
-                    timeout=120,
-                )
-                if remux.returncode != 0 or not out_file.exists() or out_file.stat().st_size == 0:
-                    out_file = src
-            else:
-                out_file = src
+            # Single progressive file: ZERO FFmpeg copy/remux overhead -> instant handoff to Telegram upload!
+            out_file = downloaded_paths[0]
 
         return DownloadResult(
             file_path=out_file,
@@ -939,17 +972,19 @@ class StardownExtractor:
                     if upd is not None:
                         _emit(upd)
                 elif st == "finished":
+                    # Do NOT jump prematurely to 100% processing when video finishes before audio stream starts
                     total = status.get("total_bytes") or status.get("downloaded_bytes") or 0
                     _emit(
                         ProgressUpdate(
-                            stage="processing",
-                            pct=100.0,
-                            speed="—",
+                            stage="downloading",
+                            pct=98.0,
+                            speed="تکمیل جریان",
                             eta="چند لحظه",
                             size_text=format_bytes_human(total),
+                            downloaded_text=format_bytes_human(total),
                             title=resolved_title,
                             platform=resolved_platform,
-                            detail="دریافت کامل شد؛ در حال ادغام و بهینه‌سازی نهایی...",
+                            detail="دریافت جریان کامل شد؛ آماده‌سازی مرحله بعد...",
                         )
                     )
 
@@ -963,12 +998,12 @@ class StardownExtractor:
                             eta="چند لحظه",
                             title=resolved_title,
                             platform=resolved_platform,
-                            detail="در حال آماده‌سازی نهایی برای پخش روان در تلگرام...",
+                            detail="در حال ادغام سریع صدا و تصویر...",
                         )
                     )
 
             def _run() -> DownloadResult:
-                # Try 16-connection aria2c turbo engine first for direct HTTP/HTTPS streams
+                # Try multi-connection aria2c turbo engine first for direct HTTP/HTTPS streams
                 try:
                     turbo_res = self._try_turbo_aria2_download(
                         url,
@@ -1000,7 +1035,7 @@ class StardownExtractor:
                     "outtmpl": str(work_dir / "%(title).70s.%(ext)s"),
                     "merge_output_format": None if is_audio else "mp4",
                     "postprocessors": postprocessors,
-                    "postprocessor_args": {} if is_audio else {"merger": ["-movflags", "+faststart"]},
+                    "postprocessor_args": {} if is_audio else {"merger": ["-threads", "0"]},
                     "progress_hooks": [_progress_hook],
                     "postprocessor_hooks": [_post_hook],
                     "max_filesize": self.settings.max_file_size_mb * 1024 * 1024,

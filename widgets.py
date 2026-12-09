@@ -7,6 +7,7 @@ kept well below Telegram's 32KB uncompressed / 4KB compressed limits.
 
 from __future__ import annotations
 
+import asyncio
 import html as html_lib
 import json
 import logging
@@ -156,6 +157,27 @@ MEDIA_PREVIEW_WIDGET_HTML = (
     "</script></body></html>"
 )
 
+PROBE_WIDGET_HTML = (
+    "<!doctype html><html lang='fa' dir='rtl'><head><meta charset='utf-8'>"
+    f"<style>{_SHARED_CSS}</style></head><body><div class='shell' id='sh' data-st='probing'>"
+    "<div class='head'><div class='brand'><span class='ico'>"
+    "<svg width='15' height='15' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2.3'><circle cx='11' cy='11' r='7'/><path d='m20 20-3.5-3.5'/></svg>"
+    "</span><span id='hdr'>در حال شناسایی کیفیت‌ها...</span></div>"
+    "<span class='pill'><span class='pulse' id='dot'></span><span id='badge'>اسکن لینک</span></span></div>"
+    "<p class='ttl' id='ttl'>در حال دریافت لیست کیفیت‌ها و فرمت‌های موجود...</p>"
+    "<div class='foot' id='det'>لطفاً چند لحظه صبر کنید تا گزینه‌های انتخاب کیفیت آماده شوند.</div>"
+    "</div><script>"
+    f"{_DATA_HELPER_JS}"
+    "bind(function(){var d=readData();var err=d.status==='error';"
+    "document.getElementById('sh').setAttribute('data-st',err?'error':'probing');"
+    "document.getElementById('hdr').textContent=err?'عدم شناسایی کیفیت‌ها':'در حال شناسایی کیفیت‌ها...';"
+    "document.getElementById('badge').textContent=err?'ناموفق':'اسکن لینک';"
+    "document.getElementById('dot').style.display=err?'none':'inline-block';"
+    "if(d.title)document.getElementById('ttl').textContent=d.title;"
+    "if(d.detail)document.getElementById('det').textContent=d.detail;});"
+    "</script></body></html>"
+)
+
 PROGRESS_WIDGET_HTML = (
     "<!doctype html><html lang='fa' dir='rtl'><head><meta charset='utf-8'>"
     f"<style>{_SHARED_CSS}</style></head><body><div class='shell' id='sh' data-st='probing'>"
@@ -252,6 +274,23 @@ HELP_WIDGET_HTML = (
 
 def esc(text: str) -> str:
     return html_lib.escape(text or "", quote=True)
+
+
+def render_probe_fallback_html(data: dict[str, Any]) -> str:
+    """Dedicated quality-scanning message with ZERO download progress UI."""
+    if data.get("status") == "error":
+        detail = esc(str(data.get("detail", "دریافت اطلاعات لینک با خطا مواجه شد.")))
+        return (
+            "❌ <b>عدم امکان شناسایی کیفیت‌ها</b>\n\n"
+            f"<blockquote>╭ <b>خطا در بررسی لینک</b>\n"
+            f"╰ ⚠️ علت: <i>{detail}</i></blockquote>"
+        )
+    return (
+        "🔍 <b>در حال شناسایی کیفیت‌ها...</b>\n\n"
+        "<blockquote>╭ <b>بررسی لینک ارسالی</b>\n"
+        "├ 🎞 در حال دریافت لیست کیفیت‌ها و فرمت‌های موجود...\n"
+        "╰ ⏳ لطفاً چند لحظه صبر کنید...</blockquote>"
+    )
 
 
 def render_progress_fallback_html(data: dict[str, Any]) -> str:
@@ -566,29 +605,42 @@ class WidgetMessenger:
                 "message_id": handle.message_id,
                 "chat_data": json.dumps(data, ensure_ascii=False),
             }
+            for attempt in range(2 if force else 1):
+                try:
+                    await bot.do_api_request("editMessageWidgetData", api_kwargs=payload)
+                    return
+                except RetryAfter as exc:
+                    wait_s = float(exc.retry_after)
+                    self._chat_cooldown_until[handle.chat_id] = time.monotonic() + wait_s + 0.5
+                    if force and attempt == 0 and wait_s <= 4.0:
+                        await asyncio.sleep(wait_s + 0.2)
+                        continue
+                    return
+                except TelegramError as exc:
+                    logger.debug("editMessageWidgetData skipped: %s", exc)
+                    return
+
+        for attempt in range(2 if force else 1):
             try:
-                await bot.do_api_request("editMessageWidgetData", api_kwargs=payload)
+                await bot.edit_message_text(
+                    chat_id=handle.chat_id,
+                    message_id=handle.message_id,
+                    text=fallback_html,
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=reply_markup,
+                    disable_web_page_preview=True,
+                )
                 return
             except RetryAfter as exc:
-                self._chat_cooldown_until[handle.chat_id] = now + float(exc.retry_after) + 0.5
+                wait_s = float(exc.retry_after)
+                self._chat_cooldown_until[handle.chat_id] = time.monotonic() + wait_s + 0.5
+                if force and attempt == 0 and wait_s <= 4.0:
+                    await asyncio.sleep(wait_s + 0.2)
+                    continue
                 return
             except TelegramError as exc:
-                logger.debug("editMessageWidgetData skipped: %s", exc)
+                logger.debug("edit_message_text skipped: %s", exc)
                 return
-
-        try:
-            await bot.edit_message_text(
-                chat_id=handle.chat_id,
-                message_id=handle.message_id,
-                text=fallback_html,
-                parse_mode=ParseMode.HTML,
-                reply_markup=reply_markup,
-                disable_web_page_preview=True,
-            )
-        except RetryAfter as exc:
-            self._chat_cooldown_until[handle.chat_id] = now + float(exc.retry_after) + 0.5
-        except TelegramError as exc:
-            logger.debug("edit_message_text skipped: %s", exc)
 
     @staticmethod
     async def delete(bot: Bot, handle: WidgetHandle) -> None:

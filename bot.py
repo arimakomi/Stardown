@@ -51,6 +51,7 @@ from downloader import (
 from widgets import (
     HELP_WIDGET_HTML,
     MEDIA_PREVIEW_WIDGET_HTML,
+    PROBE_WIDGET_HTML,
     PROGRESS_WIDGET_HTML,
     STATS_WIDGET_HTML,
     WELCOME_WIDGET_HTML,
@@ -60,6 +61,7 @@ from widgets import (
     render_help_fallback_html,
     render_media_caption_html,
     render_media_preview_fallback_html,
+    render_probe_fallback_html,
     render_progress_fallback_html,
     render_stats_fallback_html,
     render_welcome_fallback_html,
@@ -509,21 +511,16 @@ class StardownBot:
             return
 
         probe_data = {
-            "stage": "probing",
-            "title": "در حال اسکن لینک ارسالی...",
-            "quality": "تحلیل هوشمند",
-            "pct": 18,
-            "speed": "—",
-            "eta": "—",
-            "size": "—",
-            "detail": "در حال دریافت مشخصات و کیفیت‌های موجود...",
+            "status": "scanning",
+            "title": "در حال دریافت لیست کیفیت‌ها و فرمت‌های موجود...",
+            "detail": "لطفاً چند لحظه صبر کنید تا گزینه‌های انتخاب کیفیت آماده شوند.",
         }
         probe_handle = await self.widgets.send(
             context.bot,
             chat.id,
-            PROGRESS_WIDGET_HTML,
+            PROBE_WIDGET_HTML,
             probe_data,
-            render_progress_fallback_html(probe_data),
+            render_probe_fallback_html(probe_data),
             allow_widget=True,
             reply_to_message_id=msg.message_id,
         )
@@ -533,20 +530,15 @@ class StardownBot:
         except Exception as exc:
             logger.warning("Probe failed for %s: %s", url, exc)
             err_data = {
-                "stage": "error",
-                "title": "عدم امکان دریافت لینک",
-                "quality": "—",
-                "pct": 100,
-                "speed": "—",
-                "eta": "—",
-                "size": "—",
+                "status": "error",
+                "title": "عدم امکان دریافت مشخصات لینک",
                 "detail": sanitize_user_error(exc),
             }
             await self.widgets.update(
                 context.bot,
                 probe_handle,
                 err_data,
-                render_progress_fallback_html(err_data),
+                render_probe_fallback_html(err_data),
                 force=True,
             )
             return
@@ -874,20 +866,24 @@ class StardownBot:
             ext = result.file_path.suffix.lower()
             is_audio_file = result.is_audio or ext in _AUDIO_EXTS
             is_photo_file = (not is_audio_file) and ext in _PHOTO_EXTS
-            try:
-                action_kwargs: dict[str, Any] = {
-                    "chat_id": chat_id,
-                    "action": (
-                        ChatAction.UPLOAD_AUDIO
-                        if is_audio_file
-                        else (ChatAction.UPLOAD_PHOTO if is_photo_file else ChatAction.UPLOAD_VIDEO)
-                    ),
-                }
-                if message_thread_id is not None:
-                    action_kwargs["message_thread_id"] = message_thread_id
-                await bot.send_chat_action(**action_kwargs)
-            except TelegramError:
-                pass
+            action_kwargs: dict[str, Any] = {
+                "chat_id": chat_id,
+                "action": (
+                    ChatAction.UPLOAD_AUDIO
+                    if is_audio_file
+                    else (ChatAction.UPLOAD_PHOTO if is_photo_file else ChatAction.UPLOAD_VIDEO)
+                ),
+            }
+            if message_thread_id is not None:
+                action_kwargs["message_thread_id"] = message_thread_id
+
+            async def _upload_heartbeat() -> None:
+                while True:
+                    try:
+                        await bot.send_chat_action(**action_kwargs)
+                    except TelegramError:
+                        pass
+                    await asyncio.sleep(4.0)
 
             bot_tag = await self._get_bot_mention(bot)
             res_tag = format_resolution_persian(result.height, result.width) or quality_label
@@ -920,6 +916,7 @@ class StardownBot:
                 common_send["message_thread_id"] = message_thread_id
 
             upload_timed_out = False
+            hb_task = asyncio.create_task(_upload_heartbeat())
             try:
                 await self._send_media_file(bot, result, common_send)
             except BadRequest as exc:
@@ -938,6 +935,8 @@ class StardownBot:
                     url,
                     size_text,
                 )
+            finally:
+                hb_task.cancel()
 
             self.extractor.cleanup(result.work_dir, result.file_path)
 
