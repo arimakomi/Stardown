@@ -335,13 +335,18 @@ WorkingDirectory=${INSTALL_DIR}
 EnvironmentFile=${INSTALL_DIR}/.env
 ExecStart=${VENV_DIR}/bin/python ${INSTALL_DIR}/bot.py
 Restart=always
-RestartSec=5
+RestartSec=3
+TimeoutStopSec=10
+KillMode=mixed
 LimitNOFILE=65536
 
 [Install]
 WantedBy=multi-user.target
 EOF
       systemctl enable "${SERVICE_NAME}" >/dev/null 2>&1 || true
+    elif ! grep -q "^TimeoutStopSec=" "${SERVICE_FILE}" 2>/dev/null; then
+      sed -i '/^RestartSec=/a TimeoutStopSec=10' "${SERVICE_FILE}" 2>/dev/null || true
+      grep -q "^KillMode=" "${SERVICE_FILE}" 2>/dev/null || sed -i '/^TimeoutStopSec=/a KillMode=mixed' "${SERVICE_FILE}" 2>/dev/null || true
     fi
     systemctl daemon-reload
   fi
@@ -357,15 +362,27 @@ restart_service() {
     return
   fi
 
-  if command -v systemctl >/dev/null 2>&1 && systemctl list-unit-files | grep -q "^${SERVICE_NAME}"; then
-    info "Restarting ${SERVICE_NAME}..."
+  if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]] && { [[ -f "${SERVICE_FILE}" ]] || systemctl cat "${SERVICE_NAME}" >/dev/null 2>&1; }; then
+    info "Auto-restarting ${SERVICE_NAME}..."
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl reset-failed "${SERVICE_NAME}" >/dev/null 2>&1 || true
     systemctl restart "${SERVICE_NAME}"
-    sleep 1
-    if systemctl is-active --quiet "${SERVICE_NAME}"; then
-      ok "Service ${SERVICE_NAME} is active and running."
-    else
-      warn "Service ${SERVICE_NAME} did not report active. Check logs with: stardown logs errors"
-    fi
+    local i=0
+    while [[ $i -lt 10 ]]; do
+      if systemctl is-active --quiet "${SERVICE_NAME}"; then
+        local pid
+        pid="$(systemctl show -p MainPID --value "${SERVICE_NAME}" 2>/dev/null || echo '?')"
+        ok "Service ${SERVICE_NAME} restarted and active (PID: ${pid})."
+        return 0
+      fi
+      sleep 0.5
+      i=$((i + 1))
+    done
+    warn "Service ${SERVICE_NAME} did not report active. Check logs with: stardown logs errors"
+  elif command -v docker >/dev/null 2>&1 && docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx 'stardown-bot'; then
+    info "Auto-restarting Docker container stardown-bot..."
+    docker restart stardown-bot >/dev/null
+    ok "Docker container stardown-bot restarted."
   else
     warn "systemd service ${SERVICE_NAME} not found; restart Stardown manually if using Docker or screen/tmux."
   fi

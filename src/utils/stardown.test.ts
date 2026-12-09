@@ -244,7 +244,16 @@ test('workspace root contains ready-to-push Stardown files for arimakomi/Stardow
   assert.match(cliContent, /safe\.directory=/);
   assert.match(cliContent, /fetch --depth 1 origin/);
   assert.match(cliContent, /checkout -B/);
+  assert.match(cliContent, /ensure_systemd_unit/);
+  assert.match(cliContent, /TimeoutStopSec=10/);
+  assert.match(cliContent, /systemctl reset-failed/);
   assert.doesNotMatch(cliContent, /git -C "\$\{INSTALL_DIR\}" pull --ff-only/);
+  assert.doesNotMatch(cliContent, /list-unit-files \| grep -q/);
+
+  const updateContent = fs.readFileSync('update.sh', 'utf8');
+  assert.match(updateContent, /TimeoutStopSec=10/);
+  assert.match(updateContent, /systemctl reset-failed/);
+  assert.doesNotMatch(updateContent, /list-unit-files \| grep -q/);
 
   const botContent = fs.readFileSync('bot.py', 'utf8');
   assert.match(botContent, /_is_endpoint_reachable/);

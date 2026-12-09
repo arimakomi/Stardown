@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 import socket
 import subprocess
@@ -308,7 +309,14 @@ class StardownBot:
         )
         _, stderr = await proc.communicate()
         if proc.returncode == 0:
-            await status_msg.edit_text("✅ هسته دانلود استارداون با موفقیت به آخرین نسخه بروزرسانی شد.")
+            await status_msg.edit_text(
+                "✅ هسته دانلود استارداون با موفقیت به آخرین نسخه بروزرسانی شد.\n"
+                "🔄 بات به‌صورت خودکار در حال راه‌اندازی مجدد است..."
+            )
+            async def _delayed_restart() -> None:
+                await asyncio.sleep(1.5)
+                os._exit(0)
+            asyncio.create_task(_delayed_restart())
         else:
             logger.warning("Core update failed: %s", stderr.decode("utf-8", errors="ignore")[-300:])
             await status_msg.edit_text("⚠️ بروزرسانی هسته با خطا مواجه شد. لطفاً اتصال اینترنت سرور را بررسی کنید.")

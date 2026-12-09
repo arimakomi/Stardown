@@ -288,7 +288,10 @@ WorkingDirectory=\${INSTALL_DIR}
 EnvironmentFile=\${INSTALL_DIR}/.env
 ExecStart=\${INSTALL_DIR}/.venv/bin/python \${INSTALL_DIR}/bot.py
 Restart=always
-RestartSec=5
+RestartSec=3
+TimeoutStopSec=10
+KillMode=mixed
+LimitNOFILE=65536
 StandardOutput=journal
 StandardError=journal
 
@@ -364,6 +367,7 @@ COOKIES_FILE="\${INSTALL_DIR}/data/cookies.txt"
 DOWNLOAD_DIR="\${INSTALL_DIR}/downloads"
 VENV_DIR="\${INSTALL_DIR}/.venv"
 SERVICE_NAME="stardown.service"
+SERVICE_FILE="/etc/systemd/system/\${SERVICE_NAME}"
 CLI_BIN="/usr/local/bin/stardown"
 
 RED='\\033[0;31m'
@@ -414,10 +418,75 @@ set_env_val() {
   chmod 600 "\${ENV_FILE}"
 }
 
+ensure_systemd_unit() {
+  if ! command -v systemctl >/dev/null 2>&1 || [[ ! -d /run/systemd/system ]]; then
+    return 1
+  fi
+  if [[ ! -f "\${SERVICE_FILE}" ]]; then
+    info "Creating systemd unit \${SERVICE_FILE}..."
+    cat > "\${SERVICE_FILE}" <<EOF
+[Unit]
+Description=Stardown Telegram yt-dlp Downloader Bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=\${INSTALL_DIR}
+EnvironmentFile=\${INSTALL_DIR}/.env
+ExecStart=\${VENV_DIR}/bin/python \${INSTALL_DIR}/bot.py
+Restart=always
+RestartSec=3
+TimeoutStopSec=10
+KillMode=mixed
+LimitNOFILE=65536
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl enable "\${SERVICE_NAME}" >/dev/null 2>&1 || true
+  elif ! grep -q "^TimeoutStopSec=" "\${SERVICE_FILE}" 2>/dev/null; then
+    sed -i '/^RestartSec=/a TimeoutStopSec=10' "\${SERVICE_FILE}" 2>/dev/null || true
+    grep -q "^KillMode=" "\${SERVICE_FILE}" 2>/dev/null || sed -i '/^TimeoutStopSec=/a KillMode=mixed' "\${SERVICE_FILE}" 2>/dev/null || true
+    systemctl daemon-reload >/dev/null 2>&1 || true
+  fi
+  return 0
+}
+
 restart_service_quiet() {
-  if command -v systemctl >/dev/null 2>&1 && systemctl list-unit-files | grep -q "^\${SERVICE_NAME}"; then
-    systemctl restart "\${SERVICE_NAME}"
-    ok "Service \${SERVICE_NAME} restarted."
+  if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+    ensure_systemd_unit || true
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl reset-failed "\${SERVICE_NAME}" >/dev/null 2>&1 || true
+    info "Restarting \${SERVICE_NAME}..."
+    if ! systemctl restart "\${SERVICE_NAME}"; then
+      err "Failed to restart \${SERVICE_NAME}. Recent logs:"
+      journalctl -u "\${SERVICE_NAME}" -n 15 --no-pager 2>/dev/null || true
+      return 1
+    fi
+
+    local i=0
+    while [[ \$i -lt 10 ]]; do
+      if systemctl is-active --quiet "\${SERVICE_NAME}"; then
+        local pid
+        pid="\$(systemctl show -p MainPID --value "\${SERVICE_NAME}" 2>/dev/null || echo '?')"
+        ok "Service \${SERVICE_NAME} restarted and active (PID: \${pid})."
+        return 0
+      fi
+      sleep 0.5
+      i=\$((i + 1))
+    done
+
+    err "Service \${SERVICE_NAME} did not stay active after restart. Recent logs:"
+    journalctl -u "\${SERVICE_NAME}" -n 15 --no-pager 2>/dev/null || true
+    return 1
+  elif command -v docker >/dev/null 2>&1 && docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx 'stardown-bot'; then
+    info "Restarting Docker container stardown-bot..."
+    docker restart stardown-bot >/dev/null
+    ok "Docker container stardown-bot restarted."
   else
     warn "systemd is not active; restart the bot manually if running in foreground."
   fi
@@ -1264,9 +1333,7 @@ cmd_update() {
     ok "yt-dlp updated: \${old_ytdlp} -> \${new_ytdlp}"
   fi
 
-  if command -v systemctl >/dev/null 2>&1; then
-    systemctl daemon-reload >/dev/null 2>&1 || true
-  fi
+  info "Auto-restarting Stardown service to apply updates..."
   restart_service_quiet
 }
 
@@ -1397,7 +1464,7 @@ cmd_menu() {
       2) cmd_doctor || true ;;
       3) cmd_logs 80 ;;
       4) read -r -p "Enter URL to test: " test_url && cmd_test "\${test_url}" || true ;;
-      5) require_root_if_needed "restart"; restart_service_quiet ;;
+      5) require_root_if_needed "restart"; restart_service_quiet || true ;;
       6) cmd_update all || warn "Update failed. Check connectivity or run: stardown doctor" ;;
       7) cmd_settings_menu ;;
       8) read -r -p "yt-dlp Proxy URL ('socks5://...', 'direct', or 'off'): " yp && cmd_proxy ytdlp "\${yp}" || true ;;
@@ -1897,13 +1964,18 @@ WorkingDirectory=\${INSTALL_DIR}
 EnvironmentFile=\${INSTALL_DIR}/.env
 ExecStart=\${VENV_DIR}/bin/python \${INSTALL_DIR}/bot.py
 Restart=always
-RestartSec=5
+RestartSec=3
+TimeoutStopSec=10
+KillMode=mixed
 LimitNOFILE=65536
 
 [Install]
 WantedBy=multi-user.target
 EOF
       systemctl enable "\${SERVICE_NAME}" >/dev/null 2>&1 || true
+    elif ! grep -q "^TimeoutStopSec=" "\${SERVICE_FILE}" 2>/dev/null; then
+      sed -i '/^RestartSec=/a TimeoutStopSec=10' "\${SERVICE_FILE}" 2>/dev/null || true
+      grep -q "^KillMode=" "\${SERVICE_FILE}" 2>/dev/null || sed -i '/^TimeoutStopSec=/a KillMode=mixed' "\${SERVICE_FILE}" 2>/dev/null || true
     fi
     systemctl daemon-reload
   fi
@@ -1919,15 +1991,27 @@ restart_service() {
     return
   fi
 
-  if command -v systemctl >/dev/null 2>&1 && systemctl list-unit-files | grep -q "^\${SERVICE_NAME}"; then
-    info "Restarting \${SERVICE_NAME}..."
+  if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]] && { [[ -f "\${SERVICE_FILE}" ]] || systemctl cat "\${SERVICE_NAME}" >/dev/null 2>&1; }; then
+    info "Auto-restarting \${SERVICE_NAME}..."
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl reset-failed "\${SERVICE_NAME}" >/dev/null 2>&1 || true
     systemctl restart "\${SERVICE_NAME}"
-    sleep 1
-    if systemctl is-active --quiet "\${SERVICE_NAME}"; then
-      ok "Service \${SERVICE_NAME} is active and running."
-    else
-      warn "Service \${SERVICE_NAME} did not report active. Check logs with: stardown logs errors"
-    fi
+    local i=0
+    while [[ \$i -lt 10 ]]; do
+      if systemctl is-active --quiet "\${SERVICE_NAME}"; then
+        local pid
+        pid="\$(systemctl show -p MainPID --value "\${SERVICE_NAME}" 2>/dev/null || echo '?')"
+        ok "Service \${SERVICE_NAME} restarted and active (PID: \${pid})."
+        return 0
+      fi
+      sleep 0.5
+      i=\$((i + 1))
+    done
+    warn "Service \${SERVICE_NAME} did not report active. Check logs with: stardown logs errors"
+  elif command -v docker >/dev/null 2>&1 && docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx 'stardown-bot'; then
+    info "Auto-restarting Docker container stardown-bot..."
+    docker restart stardown-bot >/dev/null
+    ok "Docker container stardown-bot restarted."
   else
     warn "systemd service \${SERVICE_NAME} not found; restart Stardown manually if using Docker or screen/tmux."
   fi

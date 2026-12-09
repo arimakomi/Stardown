@@ -253,7 +253,10 @@ WorkingDirectory=${INSTALL_DIR}
 EnvironmentFile=${INSTALL_DIR}/.env
 ExecStart=${INSTALL_DIR}/.venv/bin/python ${INSTALL_DIR}/bot.py
 Restart=always
-RestartSec=5
+RestartSec=3
+TimeoutStopSec=10
+KillMode=mixed
+LimitNOFILE=65536
 StandardOutput=journal
 StandardError=journal
 
