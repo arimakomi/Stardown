@@ -97,7 +97,6 @@ export function generateDownloaderPy(config: StardownConfig): string {
 from __future__ import annotations
 
 import asyncio
-import re
 import shutil
 import time
 import uuid
@@ -111,6 +110,46 @@ from config import Settings
 
 # (stage, pct, speed, eta, size_text)
 ProgressCallback = Callable[[str, float, str, str, str], Coroutine[Any, Any, None]]
+
+_PERSIAN_DIGITS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
+
+_PLATFORM_FA_MAP: dict[str, str] = {
+    "youtube": "یوتیوب",
+    "youtubetab": "یوتیوب",
+    "instagram": "اینستاگرام",
+    "tiktok": "تیک‌تاک",
+    "twitter": "ایکس (توییتر)",
+    "x": "ایکس (توییتر)",
+    "aparat": "آپارات",
+    "soundcloud": "ساندکلود",
+    "reddit": "ردیت",
+    "pinterest": "پینترست",
+    "facebook": "فیسبوک",
+    "twitch": "توییچ",
+    "vimeo": "ویمیو",
+    "dailymotion": "دیلی‌موشن",
+    "telegram": "تلگرام",
+    "vk": "وی‌کی",
+    "spotify": "اسپاتیفای",
+    "bilibili": "بیلی‌بیلی",
+    "generic": "لینک مستقیم",
+}
+
+
+def to_persian_digits(value: str | int | float) -> str:
+    return str(value).translate(_PERSIAN_DIGITS)
+
+
+def localize_platform(raw_extractor: str | None) -> str:
+    if not raw_extractor:
+        return "رسانه آنلاین"
+    key = raw_extractor.strip().lower()
+    if key in _PLATFORM_FA_MAP:
+        return _PLATFORM_FA_MAP[key]
+    for prefix, fa_name in _PLATFORM_FA_MAP.items():
+        if prefix in key:
+            return fa_name
+    return "رسانه آنلاین"
 
 
 @dataclass(slots=True)
@@ -137,35 +176,74 @@ class DownloadResult:
     work_dir: Path
 
 
-def format_bytes_human(num_bytes: int | float) -> str:
+def format_bytes_human(num_bytes: int | float | None) -> str:
     if not num_bytes or num_bytes <= 0:
         return "—"
     mb = num_bytes / (1024 * 1024)
     if mb >= 1024:
-        return f"{mb / 1024:.2f} GB"
+        return f"{to_persian_digits(f'{mb / 1024:.2f}')} گیگابایت"
     if mb >= 1:
-        return f"{mb:.1f} MB"
-    return f"{num_bytes / 1024:.0f} KB"
+        return f"{to_persian_digits(f'{mb:.1f}')} مگابایت"
+    return f"{to_persian_digits(f'{num_bytes / 1024:.0f}')} کیلوبایت"
+
+
+def format_speed_persian(bps: float | int | None) -> str:
+    if not bps or bps <= 0:
+        return "—"
+    mb_s = bps / (1024 * 1024)
+    if mb_s >= 1:
+        return f"{to_persian_digits(f'{mb_s:.1f}')} مگابایت/ثانیه"
+    kb_s = bps / 1024
+    if kb_s >= 1:
+        return f"{to_persian_digits(f'{kb_s:.0f}')} کیلوبایت/ثانیه"
+    return f"{to_persian_digits(f'{bps:.0f}')} بایت/ثانیه"
+
+
+def format_duration_persian(seconds: int | float | None) -> str:
+    if not seconds or seconds <= 0:
+        return "نامشخص"
+    total = int(seconds)
+    hrs, rem = divmod(total, 3600)
+    mins, secs = divmod(rem, 60)
+    if hrs:
+        return to_persian_digits(f"{hrs:02d}:{mins:02d}:{secs:02d}")
+    return to_persian_digits(f"{mins:02d}:{secs:02d}")
+
+
+def format_eta_persian(seconds: int | float | None) -> str:
+    if seconds is None or seconds < 0:
+        return "—"
+    total = int(seconds)
+    if total == 0:
+        return "چند لحظه"
+    mins, secs = divmod(total, 60)
+    if mins >= 60:
+        hrs, mins = divmod(mins, 60)
+        return f"{to_persian_digits(hrs)} ساعت و {to_persian_digits(mins)} دقیقه"
+    if mins > 0:
+        return f"{to_persian_digits(mins)} دقیقه و {to_persian_digits(secs)} ثانیه"
+    return f"{to_persian_digits(secs)} ثانیه"
 
 
 def sanitize_user_error(exc: Exception) -> str:
-    """Convert raw extraction errors into clean Persian messages without naming internal tools."""
+    """Convert raw extraction errors into 100% Persian messages without naming internal tools."""
     raw = str(exc) or ""
     low = raw.lower()
-    if "unsupported url" in low or "is not a valid url" in low:
+    if "unsupported url" in low or "is not a valid url" in low or "no video formats" in low:
         return "این لینک شامل رسانه قابل دانلود نیست یا پشتیبانی نمی‌شود."
-    if "sign in to confirm" in low or "login required" in low or "cookies" in low or "private" in low:
+    if "sign in to confirm" in low or "login required" in low or "cookies" in low or "private" in low or "account" in low:
         return "این محتوا خصوصی است یا نیاز به احراز هویت دارد. ادمین می‌تواند فایل کوکی سرور را تنظیم کند."
-    if "video unavailable" in low or "not available" in low or "removed" in low:
-        return "این ویدئو حذف شده یا در دسترس نیست."
-    if "file is larger than max-filesize" in low or "max_filesize" in low:
+    if "video unavailable" in low or "not available" in low or "removed" in low or "404" in low:
+        return "این رسانه حذف شده یا در دسترس نیست."
+    if "file is larger than max-filesize" in low or "max_filesize" in low or "too large" in low:
         return "حجم فایل از سقف مجاز فعلی سرور بیشتر است. لطفاً کیفیت پایین‌تری انتخاب کنید."
-    if "timed out" in low or "connection" in low or "proxy" in low:
+    if "timed out" in low or "timeout" in low or "connection" in low or "proxy" in low or "network" in low:
         return "ارتباط با سرور مبدأ با وقفه مواجه شد. لطفاً چند لحظه بعد دوباره تلاش کنید."
-    cleaned = re.sub(r"(?i)(yt[-_]?dlp|youtube[-_]?dl|ffmpeg|ffprobe|error:|warning:)", "", raw)
-    cleaned = re.sub(r"https?://\\S+", "", cleaned)
-    cleaned = re.sub(r"\\s+", " ", cleaned).strip(" :.-")
-    return cleaned[:180] if cleaned else "دریافت این لینک با خطا مواجه شد. لطفاً دوباره امتحان کنید."
+    if "age" in low and "restrict" in low:
+        return "این محتوا دارای محدودیت سنی است و نیاز به تنظیم کوکی دارد."
+    if "copyright" in low or "blocked" in low or "geo" in low:
+        return "این رسانه به دلیل محدودیت منطقه‌ای یا حق نشر قابل دریافت نیست."
+    return "دریافت این لینک با خطا مواجه شد. لطفاً از سالم بودن لینک اطمینان حاصل کرده و دوباره تلاش کنید."
 
 
 def is_unsupported_media_error(exc: Exception) -> bool:
@@ -194,14 +272,17 @@ class StardownExtractor:
             "noplaylist": True,
             "geo_bypass": True,
             "cachedir": False,
-            "retries": 3,
-            "fragment_retries": 3,
-            "extractor_retries": 2,
-            "file_access_retries": 2,
-            "concurrent_fragment_downloads": 8,
-            "http_chunk_size": 10 * 1024 * 1024,
+            "source_address": "0.0.0.0",
+            "continuedl": True,
+            "retries": 6,
+            "fragment_retries": 6,
+            "extractor_retries": 3,
+            "file_access_retries": 3,
+            "concurrent_fragment_downloads": 4,
+            "http_chunk_size": 4 * 1024 * 1024,
+            "throttledratelimit": 100_000,
             "buffersize": 65536,
-            "socket_timeout": 20,
+            "socket_timeout": 15,
             "nocheckcertificate": False,
         }
         if self.settings.effective_ytdlp_proxy:
@@ -222,7 +303,7 @@ class StardownExtractor:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 return ydl.extract_info(url, download=False)
 
-        raw = await loop.run_in_executor(None, _extract)
+        raw = await asyncio.wait_for(loop.run_in_executor(None, _extract), timeout=45)
         if not raw:
             raise ValueError("هیچ رسانه‌ای در این لینک پیدا نشد.")
 
@@ -233,7 +314,7 @@ class StardownExtractor:
             url=url,
             title=(entry.get("title") or "رسانه بدون عنوان")[:160],
             uploader=str(entry.get("uploader") or entry.get("channel") or "نامشخص")[:60],
-            platform=str(entry.get("extractor_key") or "Web")[:40],
+            platform=localize_platform(entry.get("extractor_key")),
             duration=int(entry.get("duration") or 0),
             thumbnail=entry.get("thumbnail"),
             is_playlist=is_playlist,
@@ -259,6 +340,7 @@ class StardownExtractor:
         if preset == "best" and max_mb <= 50:
             cap = f"{max(10, max_mb - 2)}M"
             return (
+                f"bv*[height<=1080][vcodec^=avc1][ext=mp4][filesize<{cap}]+ba[ext=m4a]/"
                 f"bv*[height<=1080][ext=mp4][filesize<{cap}]+ba[ext=m4a]/"
                 f"bv*[height<=720][ext=mp4][filesize<{cap}]+ba[ext=m4a]/"
                 f"b[ext=mp4][filesize<{cap}]/b[filesize<{cap}]/"
@@ -268,10 +350,10 @@ class StardownExtractor:
             )
 
         height_map = {
-            "1080": "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/best",
-            "720": "bv*[height<=720][ext=mp4]+ba[ext=m4a]/bv*[height<=720]+ba/b[height<=720]/best",
-            "480": "bv*[height<=480][ext=mp4]+ba[ext=m4a]/bv*[height<=480]+ba/b[height<=480]/best",
-            "best": "bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/best",
+            "1080": "bv*[height<=1080][vcodec^=avc1][ext=mp4]+ba[ext=m4a]/bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/best",
+            "720": "bv*[height<=720][vcodec^=avc1][ext=mp4]+ba[ext=m4a]/bv*[height<=720][ext=mp4]+ba[ext=m4a]/bv*[height<=720]+ba/b[height<=720]/best",
+            "480": "bv*[height<=480][vcodec^=avc1][ext=mp4]+ba[ext=m4a]/bv*[height<=480][ext=mp4]+ba[ext=m4a]/bv*[height<=480]+ba/b[height<=480]/best",
+            "best": "bv*[vcodec^=avc1][ext=mp4]+ba[ext=m4a]/bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/best",
         }
         selector = height_map.get(preset, height_map["best"])
         return selector, [], False
@@ -305,20 +387,20 @@ class StardownExtractor:
                     downloaded = status.get("downloaded_bytes") or 0
                     pct = min(99.0, (downloaded / total * 100.0)) if total else 0.0
                     now = time.monotonic()
-                    if (now - last_emit_ts >= 1.1 and pct - last_pct >= 4.0) or (pct - last_pct >= 14.0):
+                    if (now - last_emit_ts >= 2.0 and pct - last_pct >= 5.0) or (pct - last_pct >= 18.0):
                         last_emit_ts = now
                         last_pct = pct
-                        speed = (status.get("_speed_str") or "").strip() or "—"
-                        eta = (status.get("_eta_str") or "").strip() or "—"
+                        speed = format_speed_persian(status.get("speed"))
+                        eta = format_eta_persian(status.get("eta"))
                         size_text = format_bytes_human(total or downloaded)
                         _emit("downloading", pct, speed, eta, size_text)
                 elif st == "finished":
                     total = status.get("total_bytes") or status.get("downloaded_bytes") or 0
-                    _emit("processing", 100.0, "—", "00:00", format_bytes_human(total))
+                    _emit("processing", 100.0, "—", "چند لحظه", format_bytes_human(total))
 
             def _post_hook(status: dict[str, Any]) -> None:
                 if status.get("status") == "started":
-                    _emit("processing", 100.0, "—", "00:00", "—")
+                    _emit("processing", 100.0, "—", "چند لحظه", "—")
 
             def _run() -> DownloadResult:
                 opts: dict[str, Any] = {
@@ -327,6 +409,7 @@ class StardownExtractor:
                     "outtmpl": str(work_dir / "%(title).70s.%(ext)s"),
                     "merge_output_format": None if is_audio else "mp4",
                     "postprocessors": postprocessors,
+                    "postprocessor_args": {} if is_audio else {"merger": ["-movflags", "+faststart"]},
                     "progress_hooks": [_progress_hook],
                     "postprocessor_hooks": [_post_hook],
                     "max_filesize": self.settings.max_file_size_mb * 1024 * 1024,
@@ -350,7 +433,7 @@ class StardownExtractor:
                 return DownloadResult(
                     file_path=out_file,
                     title=str(info.get("title") or out_file.stem)[:180],
-                    platform=str(info.get("extractor_key") or "Media")[:40],
+                    platform=localize_platform(info.get("extractor_key")),
                     duration=int(info.get("duration") or 0),
                     width=info.get("width"),
                     height=info.get("height"),
@@ -360,24 +443,51 @@ class StardownExtractor:
                 )
 
             try:
-                return await loop.run_in_executor(None, _run)
-            except Exception:
-                shutil.rmtree(work_dir, ignore_errors=True)
+                return await asyncio.wait_for(loop.run_in_executor(None, _run), timeout=480)
+            except BaseException:
+                self.cleanup(work_dir)
                 raise
 
     @staticmethod
-    def cleanup(work_dir: Path) -> None:
-        shutil.rmtree(work_dir, ignore_errors=True)
+    def cleanup(work_dir: Path, file_path: Path | None = None) -> None:
+        """Immediately remove downloaded file and its temporary directory from disk."""
+        if file_path is not None:
+            try:
+                file_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        try:
+            shutil.rmtree(work_dir, ignore_errors=True)
+        except OSError:
+            pass
+
+    def purge_stale_downloads(self, max_age_seconds: int = 1800) -> int:
+        """Remove any leftover files or temporary folders from previous crashed/interrupted runs."""
+        removed = 0
+        now = time.time()
+        if not self.settings.download_dir.exists():
+            return 0
+        for item in self.settings.download_dir.iterdir():
+            try:
+                age = now - item.stat().st_mtime
+                if max_age_seconds <= 0 or age >= max_age_seconds:
+                    if item.is_dir():
+                        shutil.rmtree(item, ignore_errors=True)
+                    else:
+                        item.unlink(missing_ok=True)
+                    removed += 1
+            except OSError:
+                pass
+        return removed
 `;
 }
 
 export function generateWidgetsPy(): string {
-  return `"""Telegram Bot API Widget builders (sendWidget / editMessageWidgetData) with rich HTML fallback.
+  return `"""Modern Telegram Bot API Widgets (sendWidget / editMessageWidgetData) with 100% Persian UI & HTML fallback.
 
 Reference: https://core.telegram.org/bots/api#widget
-All widget cards are self-contained HTML/CSS/JS documents themed dynamically via --tg-theme-*
-variables, kept well below Telegram's 32KB uncompressed / 4KB compressed limits, and paired with
-clean Telegram HTML fallback cards for group chats and older clients.
+All widget cards are sleek, RTL, self-contained HTML/CSS/JS documents themed dynamically via
+--tg-theme-* variables, kept well below Telegram's 32KB uncompressed / 4KB compressed limits.
 """
 
 from __future__ import annotations
@@ -394,43 +504,73 @@ from telegram.error import BadRequest, TelegramError
 
 logger = logging.getLogger("stardown.widgets")
 
+_PERSIAN_DIGITS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
+
+
+def fa_num(value: str | int | float) -> str:
+    return str(value).translate(_PERSIAN_DIGITS)
+
+
 _SHARED_CSS = (
     "*{box-sizing:border-box}"
-    "body{margin:0;padding:12px 14px;direction:rtl;"
-    "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Tahoma,sans-serif;"
-    "color:var(--tg-theme-text-color,#0f172a);background:transparent;line-height:1.45}"
-    ".card{display:flex;flex-direction:column;gap:10px}"
+    "body{margin:0;padding:10px;direction:rtl;"
+    "font-family:'Vazirmatn',-apple-system,BlinkMacSystemFont,'Segoe UI',Tahoma,sans-serif;"
+    "color:var(--tg-theme-text-color,#0f172a);background:transparent;line-height:1.5}"
+    ".shell{position:relative;overflow:hidden;border-radius:16px;padding:14px;"
+    "background:linear-gradient(155deg,color-mix(in srgb,var(--tg-theme-button-color,#0ea5e9) 9%,var(--tg-theme-bg-color,#fff)),"
+    "var(--tg-theme-bg-color,#fff) 55%);"
+    "border:1px solid color-mix(in srgb,var(--tg-theme-hint-color,#94a3b8) 20%,transparent);"
+    "display:flex;flex-direction:column;gap:11px}"
     ".head{display:flex;align-items:center;justify-content:space-between;gap:8px}"
-    ".brand{font-size:15px;font-weight:700;display:flex;align-items:center;gap:6px}"
-    ".dot{width:8px;height:8px;border-radius:99px;background:var(--tg-theme-button-color,#0284c7);display:inline-block}"
-    ".badge{font-size:11px;font-weight:600;padding:3px 8px;border-radius:99px;"
-    "background:var(--tg-theme-secondary-bg-color,rgba(2,132,199,.12));"
+    ".brand{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:800}"
+    ".ico{width:28px;height:28px;border-radius:9px;display:flex;align-items:center;justify-content:center;"
+    "background:linear-gradient(135deg,var(--tg-theme-button-color,#0ea5e9),#38bdf8);color:#fff;flex-shrink:0}"
+    ".ico.ok{background:linear-gradient(135deg,#10b981,#34d399)}"
+    ".ico.err{background:linear-gradient(135deg,#ef4444,#f87171)}"
+    ".pill{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:700;padding:4px 10px;border-radius:99px;"
+    "background:color-mix(in srgb,var(--tg-theme-button-color,#0ea5e9) 14%,transparent);"
     "color:var(--tg-theme-accent-text-color,var(--tg-theme-button-color,#0284c7))}"
-    ".title{font-size:14px;font-weight:700;word-break:break-word;margin:0}"
+    ".pill.ok{background:rgba(16,185,129,.16);color:#10b981}"
+    ".pill.err{background:rgba(239,68,68,.16);color:#ef4444}"
+    ".pulse{width:6px;height:6px;border-radius:99px;background:currentColor;animation:pu 1.4s infinite}"
+    "@keyframes pu{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.35;transform:scale(.75)}}"
+    ".ttl{font-size:13.5px;font-weight:700;margin:0;word-break:break-word}"
     ".sub{font-size:12px;color:var(--tg-theme-hint-color,#64748b);margin:0}"
     ".grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}"
     ".tile{background:var(--tg-theme-secondary-bg-color,rgba(148,163,184,.12));"
-    "border-radius:10px;padding:8px 10px}"
-    ".k{font-size:11px;color:var(--tg-theme-hint-color,#64748b)}"
-    ".v{font-size:13px;font-weight:700;margin-top:2px}"
-    ".steps{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}"
-    ".st{text-align:center;font-size:10px;padding:5px 2px;border-radius:8px;"
-    "background:var(--tg-theme-secondary-bg-color,rgba(148,163,184,.14));"
-    "color:var(--tg-theme-hint-color,#64748b);font-weight:600;transition:all .25s}"
-    ".st.act{background:var(--tg-theme-button-color,#0284c7);color:var(--tg-theme-button-text-color,#fff)}"
-    ".st.ok{background:rgba(16,185,129,.18);color:#10b981}"
-    ".bar-wrap{width:100%;height:9px;border-radius:99px;overflow:hidden;"
-    "background:var(--tg-theme-secondary-bg-color,rgba(148,163,184,.22))}"
-    ".bar{height:100%;width:0%;border-radius:99px;"
-    "background:linear-gradient(90deg,var(--tg-theme-button-color,#0284c7),#38bdf8);"
-    "transition:width .35s ease}"
-    ".bar.done{background:linear-gradient(90deg,#10b981,#34d399)}"
-    ".bar.err{background:#ef4444}"
-    ".row{display:flex;justify-content:space-between;align-items:center;font-size:12px}"
-    ".foot{font-size:11px;color:var(--tg-theme-hint-color,#64748b);border-top:1px solid rgba(148,163,184,.2);padding-top:8px}"
+    "border:1px solid color-mix(in srgb,var(--tg-theme-hint-color,#94a3b8) 12%,transparent);"
+    "border-radius:12px;padding:9px 11px}"
+    ".k{font-size:10.5px;color:var(--tg-theme-hint-color,#64748b);font-weight:600}"
+    ".v{font-size:13px;font-weight:800;margin-top:2px;font-variant-numeric:tabular-nums}"
+    ".steps{display:grid;grid-template-columns:repeat(4,1fr);gap:5px}"
+    ".st{display:flex;flex-direction:column;align-items:center;gap:3px;padding:6px 3px;border-radius:10px;"
+    "font-size:10px;font-weight:700;color:var(--tg-theme-hint-color,#64748b);"
+    "background:var(--tg-theme-secondary-bg-color,rgba(148,163,184,.12));transition:all .25s}"
+    ".st b{width:18px;height:18px;border-radius:99px;display:flex;align-items:center;justify-content:center;"
+    "font-size:10px;background:rgba(148,163,184,.22)}"
+    ".st.act{background:color-mix(in srgb,var(--tg-theme-button-color,#0ea5e9) 16%,transparent);"
+    "color:var(--tg-theme-accent-text-color,var(--tg-theme-button-color,#0284c7));"
+    "box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--tg-theme-button-color,#0ea5e9) 45%,transparent)}"
+    ".st.act b{background:var(--tg-theme-button-color,#0ea5e9);color:#fff}"
+    ".st.ok{background:rgba(16,185,129,.14);color:#10b981}"
+    ".st.ok b{background:#10b981;color:#fff}"
+    ".track{width:100%;height:10px;border-radius:99px;overflow:hidden;"
+    "background:var(--tg-theme-secondary-bg-color,rgba(148,163,184,.2))}"
+    ".bar{height:100%;width:0%;border-radius:99px;position:relative;"
+    "background:linear-gradient(90deg,var(--tg-theme-button-color,#0ea5e9),#38bdf8,#60a5fa);"
+    "background-size:200% 100%;animation:sh 1.8s linear infinite;transition:width .35s ease}"
+    ".bar.done{background:linear-gradient(90deg,#10b981,#34d399);animation:none}"
+    ".bar.err{background:linear-gradient(90deg,#ef4444,#f87171);animation:none}"
+    "@keyframes sh{0%{background-position:200% 0}100%{background-position:-200% 0}}"
+    ".row{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px}"
+    ".pct{font-size:13px;font-weight:800;font-variant-numeric:tabular-nums;"
+    "color:var(--tg-theme-accent-text-color,var(--tg-theme-button-color,#0284c7))}"
+    ".foot{font-size:11px;color:var(--tg-theme-hint-color,#64748b);"
+    "border-top:1px solid color-mix(in srgb,var(--tg-theme-hint-color,#94a3b8) 18%,transparent);padding-top:8px}"
 )
 
 _DATA_HELPER_JS = (
+    "function fa(s){return String(s).replace(/\\d/g,function(d){return '۰۱۲۳۴۵۶۷۸۹'[d];});}"
     "function readData(){"
     "var raw=(window.TelegramWidget&&window.TelegramWidget.chatData)||'{}';"
     "if(typeof raw==='string'){try{return JSON.parse(raw);}catch(e){return {};}}"
@@ -439,17 +579,23 @@ _DATA_HELPER_JS = (
     "window.TelegramWidget.onEvent('chatDataChanged',fn);}}"
 )
 
+_SVG_BOLT = "<svg width='15' height='15' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2.3' stroke-linecap='round' stroke-linejoin='round'><path d='M13 2 3 14h9l-1 8 10-12h-9l1-8z'/></svg>"
+_SVG_DL = "<svg width='15' height='15' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2.3' stroke-linecap='round' stroke-linejoin='round'><path d='M12 3v12m0 0-4-4m4 4 4-4M4 19h16'/></svg>"
+_SVG_MEDIA = "<svg width='15' height='15' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'><polygon points='6 4 20 12 6 20 6 4'/></svg>"
+_SVG_STAT = "<svg width='15' height='15' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'><path d='M18 20V10M12 20V4M6 20v-6'/></svg>"
+_SVG_HELP = "<svg width='15' height='15' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'><circle cx='12' cy='12' r='10'/><path d='M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01'/></svg>"
+
 WELCOME_WIDGET_HTML = (
     "<!doctype html><html lang='fa' dir='rtl'><head><meta charset='utf-8'>"
-    f"<style>{_SHARED_CSS}</style></head><body><div class='card'>"
-    "<div class='head'><div class='brand'><span class='dot'></span><span>Stardown</span></div>"
-    "<span class='badge' id='mode'>آماده دریافت</span></div>"
-    "<p class='sub'>دانلودر هوشمند و پرسرعت ویدئو، ریلز، استوری و موزیک از بیش از ۱۰۰۰ شبکه و سایت.</p>"
+    f"<style>{_SHARED_CSS}</style></head><body><div class='shell'>"
+    f"<div class='head'><div class='brand'><span class='ico'>{_SVG_BOLT}</span><span>دانلودر هوشمند استارداون</span></div>"
+    "<span class='pill'><span class='pulse'></span><span id='mode'>آماده دریافت</span></span></div>"
+    "<p class='sub'>دانلود فوق‌سریع ویدئو، ریلز، استوری و فایل صوتی از بیش از ۱۰۰۰ شبکه اجتماعی و وب‌سایت.</p>"
     "<div class='grid'>"
-    "<div class='tile'><div class='k'>سقف حجم فایل</div><div class='v' id='lim'>50 MB</div></div>"
+    "<div class='tile'><div class='k'>سقف حجم فایل</div><div class='v' id='lim'>۵۰ مگابایت</div></div>"
     "<div class='tile'><div class='k'>دانلود خودکار گروه</div><div class='v' id='grp'>فعال</div></div>"
-    "<div class='tile'><div class='k'>کیفیت تصویر</div><div class='v'>تا 4K MP4</div></div>"
-    "<div class='tile'><div class='k'>استخراج صدا</div><div class='v' id='aud'>MP3 320k</div></div>"
+    "<div class='tile'><div class='k'>کیفیت تصویر</div><div class='v'>تا کیفیت ۴کی</div></div>"
+    "<div class='tile'><div class='k'>استخراج صدا</div><div class='v' id='aud'>صوت باکیفیت</div></div>"
     "</div>"
     "<div class='foot'>لینک خود را مستقیم بفرستید یا بات را به گروه اضافه کنید تا لینک‌ها خودکار با بهترین کیفیت ارسال شوند.</div>"
     "</div><script>"
@@ -464,12 +610,12 @@ WELCOME_WIDGET_HTML = (
 
 MEDIA_PREVIEW_WIDGET_HTML = (
     "<!doctype html><html lang='fa' dir='rtl'><head><meta charset='utf-8'>"
-    f"<style>{_SHARED_CSS}</style></head><body><div class='card'>"
-    "<div class='head'><div class='brand'><span class='dot'></span><span>رسانه آماده دانلود</span></div>"
-    "<span class='badge' id='plat'>Media</span></div>"
-    "<p class='title' id='ttl'>...</p>"
+    f"<style>{_SHARED_CSS}</style></head><body><div class='shell'>"
+    f"<div class='head'><div class='brand'><span class='ico'>{_SVG_MEDIA}</span><span>رسانه آماده دانلود</span></div>"
+    "<span class='pill' id='plat'>رسانه آنلاین</span></div>"
+    "<p class='ttl' id='ttl'>...</p>"
     "<div class='grid'>"
-    "<div class='tile'><div class='k'>سازنده</div><div class='v' id='up'>—</div></div>"
+    "<div class='tile'><div class='k'>سازنده یا کانال</div><div class='v' id='up'>—</div></div>"
     "<div class='tile'><div class='k'>مدت زمان</div><div class='v' id='dur'>—</div></div>"
     "</div>"
     "<div class='foot'>کیفیت یا فرمت دلخواه خود را از دکمه‌های زیر انتخاب کنید:</div>"
@@ -477,7 +623,7 @@ MEDIA_PREVIEW_WIDGET_HTML = (
     f"{_DATA_HELPER_JS}"
     "bind(function(){var d=readData();"
     "document.getElementById('ttl').textContent=d.title||'رسانه آماده دانلود';"
-    "document.getElementById('plat').textContent=d.platform||'Media';"
+    "document.getElementById('plat').textContent=d.platform||'رسانه آنلاین';"
     "document.getElementById('up').textContent=d.uploader||'نامشخص';"
     "document.getElementById('dur').textContent=d.duration||'نامشخص';});"
     "</script></body></html>"
@@ -485,37 +631,40 @@ MEDIA_PREVIEW_WIDGET_HTML = (
 
 PROGRESS_WIDGET_HTML = (
     "<!doctype html><html lang='fa' dir='rtl'><head><meta charset='utf-8'>"
-    f"<style>{_SHARED_CSS}</style></head><body><div class='card'>"
-    "<div class='head'><div class='brand'><span class='dot'></span><span id='hdr'>در حال پردازش</span></div>"
-    "<span class='badge' id='qual'>بهترین کیفیت</span></div>"
-    "<p class='title' id='ttl'>در حال بررسی لینک...</p>"
+    f"<style>{_SHARED_CSS}</style></head><body><div class='shell'>"
+    f"<div class='head'><div class='brand'><span class='ico' id='ic'>{_SVG_DL}</span><span id='hdr'>در حال پردازش</span></div>"
+    "<span class='pill' id='pl'><span class='pulse' id='dot'></span><span id='qual'>بهترین کیفیت</span></span></div>"
+    "<p class='ttl' id='ttl'>در حال بررسی لینک...</p>"
     "<div class='steps'>"
-    "<div class='st' id='s0'>۱. بررسی</div>"
-    "<div class='st' id='s1'>۲. دانلود</div>"
-    "<div class='st' id='s2'>۳. پردازش</div>"
-    "<div class='st' id='s3'>۴. ارسال</div>"
+    "<div class='st' id='s0'><b>۱</b><span>بررسی</span></div>"
+    "<div class='st' id='s1'><b>۲</b><span>دانلود</span></div>"
+    "<div class='st' id='s2'><b>۳</b><span>پردازش</span></div>"
+    "<div class='st' id='s3'><b>۴</b><span>ارسال</span></div>"
     "</div>"
-    "<div class='bar-wrap'><div class='bar' id='bar'></div></div>"
-    "<div class='row'><span class='sub' id='det'>لطفاً چند لحظه صبر کنید...</span><strong id='pct'>0%</strong></div>"
+    "<div class='track'><div class='bar' id='bar'></div></div>"
+    "<div class='row'><span class='sub' id='det'>لطفاً چند لحظه صبر کنید...</span><span class='pct' id='pct'>۰٪</span></div>"
     "<div class='grid'>"
-    "<div class='tile'><div class='k'>سرعت</div><div class='v' id='spd'>—</div></div>"
+    "<div class='tile'><div class='k'>سرعت دریافت</div><div class='v' id='spd'>—</div></div>"
     "<div class='tile'><div class='k'>زمان باقی‌مانده</div><div class='v' id='eta'>—</div></div>"
     "</div>"
     "<div class='foot' id='sz'>حجم فایل: —</div>"
     "</div><script>"
     f"{_DATA_HELPER_JS}"
     "var ORD={probing:0,downloading:1,processing:2,uploading:3,done:4,error:-1};"
-    "var LBL={probing:'در حال بررسی لینک',downloading:'در حال دریافت فایل',processing:'بهینه‌سازی نهایی',"
-    "uploading:'در حال ارسال به تلگرام',done:'تکمیل شد',error:'خطا در عملیات'};"
+    "var LBL={probing:'بررسی لینک',downloading:'در حال دریافت فایل',processing:'آماده‌سازی نهایی',"
+    "uploading:'در حال ارسال به تلگرام',done:'ارسال تکمیل شد',error:'خطا در عملیات'};"
     "bind(function(){var d=readData();var st=d.stage||'probing';var idx=ORD[st];if(idx===undefined)idx=0;"
     "document.getElementById('hdr').textContent=LBL[st]||'در حال پردازش';"
     "document.getElementById('ttl').textContent=d.title||'در حال بررسی لینک...';"
     "document.getElementById('qual').textContent=d.quality||'بهترین کیفیت';"
     "document.getElementById('det').textContent=d.detail||'';"
     "var p=Math.max(0,Math.min(100,Number(d.pct||0)));"
-    "document.getElementById('pct').textContent=Math.round(p)+'%';"
+    "document.getElementById('pct').textContent=fa(Math.round(p))+'٪';"
     "var b=document.getElementById('bar');b.style.width=p+'%';"
     "b.className='bar'+(st==='done'?' done':(st==='error'?' err':''));"
+    "document.getElementById('ic').className='ico'+(st==='done'?' ok':(st==='error'?' err':''));"
+    "document.getElementById('pl').className='pill'+(st==='done'?' ok':(st==='error'?' err':''));"
+    "document.getElementById('dot').style.display=(st==='done'||st==='error')?'none':'inline-block';"
     "document.getElementById('spd').textContent=d.speed||'—';"
     "document.getElementById('eta').textContent=d.eta||'—';"
     "document.getElementById('sz').textContent='حجم فایل: '+(d.size||'—');"
@@ -526,33 +675,33 @@ PROGRESS_WIDGET_HTML = (
 
 STATS_WIDGET_HTML = (
     "<!doctype html><html lang='fa' dir='rtl'><head><meta charset='utf-8'>"
-    f"<style>{_SHARED_CSS}</style></head><body><div class='card'>"
-    "<div class='head'><div class='brand'><span class='dot'></span><span>پنل وضعیت Stardown</span></div>"
-    "<span class='badge' id='mode'>استاندارد</span></div>"
+    f"<style>{_SHARED_CSS}</style></head><body><div class='shell'>"
+    f"<div class='head'><div class='brand'><span class='ico'>{_SVG_STAT}</span><span>پنل وضعیت استارداون</span></div>"
+    "<span class='pill' id='mode'>استاندارد</span></div>"
     "<div class='grid'>"
-    "<div class='tile'><div class='k'>دانلودهای موفق</div><div class='v' id='cnt'>0</div></div>"
-    "<div class='tile'><div class='k'>سقف حجم</div><div class='v' id='lim'>50 MB</div></div>"
+    "<div class='tile'><div class='k'>دانلودهای موفق</div><div class='v' id='cnt'>۰</div></div>"
+    "<div class='tile'><div class='k'>سقف حجم مجاز</div><div class='v' id='lim'>۵۰ مگابایت</div></div>"
     "<div class='tile'><div class='k'>دانلود خودکار گروه</div><div class='v' id='grp'>فعال</div></div>"
-    "<div class='tile'><div class='k'>همزمانی مجاز</div><div class='v' id='con'>3</div></div>"
-    "<div class='tile'><div class='k'>پروکسی تلگرام</div><div class='v' id='tgp'>مستقیم</div></div>"
-    "<div class='tile'><div class='k'>پروکسی دانلودر</div><div class='v' id='dlp'>مستقیم</div></div>"
+    "<div class='tile'><div class='k'>همزمانی مجاز</div><div class='v' id='con'>۳</div></div>"
+    "<div class='tile'><div class='k'>اتصال تلگرام</div><div class='v' id='tgp'>مستقیم</div></div>"
+    "<div class='tile'><div class='k'>اتصال دانلودر</div><div class='v' id='dlp'>مستقیم</div></div>"
     "</div></div><script>"
     f"{_DATA_HELPER_JS}"
     "bind(function(){var d=readData();"
     "var map={mode:'mode',cnt:'downloads',lim:'limit',grp:'group',con:'concurrency',tgp:'tg_proxy',dlp:'dl_proxy'};"
-    "for(var k in map){if(d[map[k]]!==undefined)document.getElementById(k).textContent=String(d[map[k]]);}});"
+    "for(var k in map){if(d[map[k]]!==undefined)document.getElementById(k).textContent=fa(d[map[k]]);}});"
     "</script></body></html>"
 )
 
 HELP_WIDGET_HTML = (
     "<!doctype html><html lang='fa' dir='rtl'><head><meta charset='utf-8'>"
-    f"<style>{_SHARED_CSS}</style></head><body><div class='card'>"
-    "<div class='head'><div class='brand'><span class='dot'></span><span>راهنمای سریع Stardown</span></div>"
-    "<span class='badge'>چت و گروه</span></div>"
-    "<div class='tile'><div class='k'>۱. دانلود در چت خصوصی</div>"
-    "<div class='sub'>لینک هر ویدئو یا موزیک را بفرستید و کیفیت دلخواه (تا 4K یا فایل صوتی) را انتخاب کنید.</div></div>"
+    f"<style>{_SHARED_CSS}</style></head><body><div class='shell'>"
+    f"<div class='head'><div class='brand'><span class='ico'>{_SVG_HELP}</span><span>راهنمای سریع استارداون</span></div>"
+    "<span class='pill'>چت خصوصی و گروه</span></div>"
+    "<div class='tile'><div class='k'>۱. دانلود در گفتگوی خصوصی</div>"
+    "<div class='sub'>لینک هر ویدئو یا فایل صوتی را بفرستید و کیفیت دلخواه (از کم‌حجم تا بهترین کیفیت یا فقط صدا) را انتخاب کنید.</div></div>"
     "<div class='tile'><div class='k'>۲. دانلود خودکار در گروه‌ها</div>"
-    "<div class='sub'>بات را به گروه اضافه کنید (و دسترسی خواندن پیام بدهید). هر زمان لینکی در گروه ارسال شود، بهترین کیفیت به‌صورت خودکار دانلود و ارسال می‌شود.</div></div>"
+    "<div class='sub'>بات را به گروه اضافه کنید و دسترسی خواندن پیام‌ها را فعال نمایید. هر زمان لینکی ارسال شود، بهترین کیفیت خودکار دانلود و ارسال می‌شود.</div></div>"
     "<div class='foot' id='adm'>برای شروع کافیست یک لینک ارسال کنید.</div>"
     "</div><script>"
     f"{_DATA_HELPER_JS}"
@@ -573,7 +722,7 @@ def render_progress_fallback_html(data: dict[str, Any]) -> str:
     stage_labels = {
         "probing": "🔍 در حال بررسی لینک...",
         "downloading": "⬇️ در حال دریافت فایل...",
-        "processing": "⚙️ بهینه‌سازی و آماده‌سازی...",
+        "processing": "⚙️ بهینه‌سازی و آماده‌سازی نهایی...",
         "uploading": "🚀 در حال ارسال به تلگرام...",
         "done": "✅ دانلود و ارسال تکمیل شد",
         "error": "⚠️ خطا در انجام عملیات",
@@ -585,12 +734,13 @@ def render_progress_fallback_html(data: dict[str, Any]) -> str:
     eta = esc(str(data.get("eta", "—")))
     size = esc(str(data.get("size", "—")))
     detail = esc(str(data.get("detail", "")))
+    pct_fa = fa_num(f"{pct:.0f}")
 
     lines = [
         f"<b>{header}</b>",
         f"<blockquote><b>{title}</b>",
         f"کیفیت: <code>{quality}</code> · حجم: <code>{size}</code>",
-        f"<code>{bar}</code> <b>{pct:.0f}%</b>",
+        f"<code>{bar}</code> <b>{pct_fa}٪</b>",
         f"سرعت: <code>{speed}</code> · باقی‌مانده: <code>{eta}</code></blockquote>",
     ]
     if detail:
@@ -599,49 +749,49 @@ def render_progress_fallback_html(data: dict[str, Any]) -> str:
 
 
 def render_welcome_fallback_html(data: dict[str, Any]) -> str:
-    limit = esc(str(data.get("limit", "50 MB")))
+    limit = esc(str(data.get("limit", "۵۰ مگابایت")))
     grp = esc(str(data.get("group", "فعال")))
-    aud = esc(str(data.get("audio", "MP3")))
+    aud = esc(str(data.get("audio", "صوت باکیفیت")))
     return (
-        "✨ <b>به بات دانلودر Stardown خوش آمدید</b>\\n\\n"
-        "<blockquote>دانلود سریع ویدئو، ریلز، استوری و موزیک از یوتیوب، اینستاگرام، تیک‌تاک، ایکس، آپارات، ساندکلود و بیش از ۱۰۰۰ سایت دیگر.\\n\\n"
-        f"• سقف حجم فایل: <code>{limit}</code>\\n"
+        "✨ <b>به دانلودر هوشمند استارداون خوش آمدید</b>\\n\\n"
+        "<blockquote>دانلود فوق‌سریع ویدئو، ریلز، استوری و موزیک از یوتیوب، اینستاگرام، تیک‌تاک، ایکس، آپارات، ساندکلود و بیش از ۱۰۰۰ سایت دیگر.\\n\\n"
+        f"• سقف حجم فایل: <b>{limit}</b>\\n"
         f"• دانلود خودکار در گروه‌ها: <b>{grp}</b>\\n"
-        f"• فرمت استخراج صدا: <code>{aud}</code></blockquote>\\n"
-        "لینک خود را مستقیم ارسال کنید یا Stardown را به گروه خود اضافه نمایید."
+        f"• فرمت استخراج صدا: <b>{aud}</b></blockquote>\\n"
+        "لینک خود را مستقیم ارسال کنید یا بات را به گروه خود اضافه نمایید."
     )
 
 
 def render_media_preview_fallback_html(data: dict[str, Any]) -> str:
     title = esc(str(data.get("title", "رسانه")))
-    platform = esc(str(data.get("platform", "Media")))
+    platform = esc(str(data.get("platform", "رسانه آنلاین")))
     uploader = esc(str(data.get("uploader", "نامشخص")))
     duration = esc(str(data.get("duration", "نامشخص")))
     return (
         f"🎬 <b>{title}</b>\\n"
-        f"<blockquote>منبع: <code>{platform}</code> · سازنده: <b>{uploader}</b>\\n"
-        f"مدت زمان: <code>{duration}</code></blockquote>\\n"
+        f"<blockquote>منبع: <b>{platform}</b> · سازنده: <b>{uploader}</b>\\n"
+        f"مدت زمان: <b>{duration}</b></blockquote>\\n"
         "کیفیت یا فرمت مورد نظر خود را انتخاب کنید:"
     )
 
 
 def render_stats_fallback_html(data: dict[str, Any]) -> str:
     return (
-        "📊 <b>پنل وضعیت Stardown</b>\\n"
-        f"<blockquote>• دانلودهای موفق این نشست: <b>{esc(str(data.get('downloads', 0)))}</b>\\n"
-        f"• حالت API تلگرام: <code>{esc(str(data.get('mode', 'standard')))}</code> (سقف <code>{esc(str(data.get('limit', '50 MB')))}</code>)\\n"
+        "📊 <b>پنل وضعیت استارداون</b>\\n"
+        f"<blockquote>• دانلودهای موفق این نشست: <b>{esc(fa_num(data.get('downloads', 0)))}</b>\\n"
+        f"• حالت اتصال تلگرام: <b>{esc(str(data.get('mode', 'استاندارد')))}</b> (سقف <b>{esc(str(data.get('limit', '۵۰ مگابایت')))}</b>)\\n"
         f"• دانلود خودکار در گروه: <b>{esc(str(data.get('group', 'فعال')))}</b>\\n"
-        f"• حداکثر دانلود همزمان: <code>{esc(str(data.get('concurrency', 3)))}</code>\\n"
-        f"• پروکسی تلگرام: <b>{esc(str(data.get('tg_proxy', 'مستقیم')))}</b>\\n"
-        f"• پروکسی دانلودر: <b>{esc(str(data.get('dl_proxy', 'مستقیم')))}</b></blockquote>"
+        f"• حداکثر دانلود همزمان: <b>{esc(fa_num(data.get('concurrency', 3)))}</b>\\n"
+        f"• اتصال تلگرام: <b>{esc(str(data.get('tg_proxy', 'مستقیم')))}</b>\\n"
+        f"• اتصال دانلودر: <b>{esc(str(data.get('dl_proxy', 'مستقیم')))}</b></blockquote>"
     )
 
 
 def render_help_fallback_html(data: dict[str, Any]) -> str:
     admin_hint = esc(str(data.get("admin_hint", "")))
     text = (
-        "📘 <b>راهنمای استفاده از Stardown</b>\\n\\n"
-        "<blockquote><b>۱. در چت خصوصی:</b>\\n"
+        "📘 <b>راهنمای استفاده از استارداون</b>\\n\\n"
+        "<blockquote><b>۱. در گفتگوی خصوصی:</b>\\n"
         "لینک هر ویدئو یا فایل صوتی را بفرستید و کیفیت دلخواه را انتخاب کنید.\\n\\n"
         "<b>۲. در گروه‌ها (دانلود خودکار):</b>\\n"
         "بات را به گروه اضافه کنید تا هر لینکی که در گروه ارسال می‌شود به‌صورت خودکار با بهترین کیفیت دانلود و ارسال شود.</blockquote>"
@@ -775,7 +925,7 @@ from urllib.parse import urlparse
 
 from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction, ChatType, ParseMode
-from telegram.error import BadRequest, Forbidden, TelegramError
+from telegram.error import BadRequest, Forbidden, TelegramError, TimedOut
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -789,8 +939,10 @@ from config import Settings
 from downloader import (
     StardownExtractor,
     format_bytes_human,
+    format_duration_persian,
     is_unsupported_media_error,
     sanitize_user_error,
+    to_persian_digits,
 )
 from widgets import (
     HELP_WIDGET_HTML,
@@ -818,10 +970,16 @@ URL_REGEX: Final[re.Pattern[str]] = re.compile(r"""https?://[^\\s<>"']+""", re.I
 
 QUALITY_LABELS: Final[dict[str, str]] = {
     "best": "بهترین کیفیت",
-    "1080": "1080p Full HD",
-    "720": "720p HD",
-    "480": "480p کم‌حجم",
+    "1080": "کیفیت ۱۰۸۰ (فول اچ‌دی)",
+    "720": "کیفیت ۷۲۰ (اچ‌دی)",
+    "480": "کیفیت ۴۸۰ (کم‌حجم)",
     "audio": "فقط صدا",
+}
+
+AUDIO_LABELS: Final[dict[str, str]] = {
+    "mp3": "صوت باکیفیت (ام‌پی‌تری)",
+    "m4a": "صوت فشرده (ام‌فور‌ای)",
+    "opus": "صوت کم‌حجم (اوپوس)",
 }
 
 
@@ -842,6 +1000,7 @@ class StardownBot:
         self.pending: dict[str, PendingRequest] = {}
         self.total_downloads = 0
         self.bot_username = ""
+        self._cleanup_task: asyncio.Task[None] | None = None
 
     def _is_admin(self, user_id: int) -> bool:
         return user_id in self.settings.admin_ids
@@ -851,19 +1010,52 @@ class StardownBot:
             return True
         return user_id in self.settings.admin_ids or user_id in self.settings.allowed_ids
 
+    async def _get_bot_mention(self, bot) -> str:
+        if not self.bot_username:
+            try:
+                me = await bot.get_me()
+                self.bot_username = me.username or ""
+            except TelegramError:
+                pass
+        return f"@{self.bot_username}" if self.bot_username else "استارداون"
+
+    def _limit_label(self) -> str:
+        if self.settings.max_file_size_mb >= 1024:
+            gb = self.settings.max_file_size_mb / 1000
+            return f"{to_persian_digits(f'{gb:.0f}')} گیگابایت"
+        return f"{to_persian_digits(self.settings.max_file_size_mb)} مگابایت"
+
+    async def _periodic_cleanup_loop(self) -> None:
+        while True:
+            await asyncio.sleep(900)
+            removed = self.extractor.purge_stale_downloads(max_age_seconds=1800)
+            if removed:
+                logger.info("Auto-cleaned %d stale temporary item(s) from downloads dir", removed)
+
     async def _post_init(self, app: Application) -> None:
+        # Clean any leftover files from previous interrupted runs immediately on boot
+        removed = self.extractor.purge_stale_downloads(max_age_seconds=0)
+        if removed:
+            logger.info("Cleaned %d leftover item(s) on startup", removed)
+        self._cleanup_task = asyncio.create_task(self._periodic_cleanup_loop())
+
         try:
             me = await app.bot.get_me()
             self.bot_username = me.username or ""
             await app.bot.set_my_commands(
                 [
-                    BotCommand("start", "شروع و معرفی Stardown"),
+                    BotCommand("start", "شروع و معرفی بات دانلودر"),
                     BotCommand("help", "راهنمای استفاده در چت خصوصی و گروه"),
                     BotCommand("stats", "آمار و وضعیت سرور (ادمین)"),
                 ]
             )
         except TelegramError as exc:
             logger.debug("post_init skipped: %s", exc)
+
+    async def _post_shutdown(self, app: Application) -> None:
+        if self._cleanup_task and not self._cleanup_task.done():
+            self._cleanup_task.cancel()
+        self.extractor.purge_stale_downloads(max_age_seconds=0)
 
     async def _check_force_join(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
         channel = self.settings.force_join_channel
@@ -881,7 +1073,7 @@ class StardownBot:
         )
         if update.effective_message:
             await update.effective_message.reply_text(
-                f"برای استفاده از <b>Stardown</b> ابتدا در کانال {esc(channel)} عضو شوید و سپس لینک خود را دوباره بفرستید.",
+                f"برای استفاده از <b>استارداون</b> ابتدا در کانال {esc(channel)} عضو شوید و سپس لینک خود را دوباره بفرستید.",
                 parse_mode=ParseMode.HTML,
                 reply_markup=keyboard,
             )
@@ -894,11 +1086,12 @@ class StardownBot:
             await update.effective_message.reply_text("دسترسی شما به این بات محدود شده است.")
             return
 
+        await self._get_bot_mention(context.bot)
         data = {
-            "limit": f"{self.settings.max_file_size_mb} MB",
+            "limit": self._limit_label(),
             "group": "فعال" if self.settings.group_auto_download else "غیرفعال",
-            "audio": f"{self.settings.audio_format.upper()}",
-            "mode": "۲ گیگابایتی" if self.settings.bot_api_mode == "local_api" else "سریع",
+            "audio": AUDIO_LABELS.get(self.settings.audio_format, "صوت باکیفیت"),
+            "mode": "حالت ۲ گیگابایتی" if self.settings.bot_api_mode == "local_api" else "آماده دریافت",
         }
         buttons: list[list[InlineKeyboardButton]] = []
         if self.bot_username:
@@ -937,7 +1130,7 @@ class StardownBot:
     async def _send_help_card(self, bot, chat_id: int, user_id: int, *, is_private: bool) -> None:
         admin_hint = ""
         if self._is_admin(user_id):
-            admin_hint = "دستورات ادمین: /stats · /group · /allow <id> · /update_core"
+            admin_hint = "دستورات مدیریتی: آمار /stats · گروه /group · مجوز /allow · بروزرسانی /update_core"
         data = {"admin_hint": admin_hint}
         await self.widgets.send(
             bot,
@@ -956,8 +1149,8 @@ class StardownBot:
             return
         data = {
             "downloads": self.total_downloads,
-            "mode": "Local 2GB" if self.settings.bot_api_mode == "local_api" else "Standard",
-            "limit": f"{self.settings.max_file_size_mb} MB",
+            "mode": "سرور محلی (۲ گیگابایت)" if self.settings.bot_api_mode == "local_api" else "استاندارد",
+            "limit": self._limit_label(),
             "group": "فعال" if self.settings.group_auto_download else "غیرفعال",
             "concurrency": self.settings.max_concurrent_downloads,
             "tg_proxy": "فعال" if self.settings.proxy_url else "مستقیم",
@@ -978,9 +1171,9 @@ class StardownBot:
         if not self._is_admin(update.effective_user.id):
             return
         arg = context.args[0].lower() if context.args else ""
-        if arg in {"on", "enable", "true"}:
+        if arg in {"on", "enable", "true", "فعال", "روشن"}:
             self.settings.group_auto_download = True
-        elif arg in {"off", "disable", "false"}:
+        elif arg in {"off", "disable", "false", "غیرفعال", "خاموش"}:
             self.settings.group_auto_download = False
         state = "فعال ✅" if self.settings.group_auto_download else "غیرفعال ⏸"
         await update.effective_message.reply_text(
@@ -994,12 +1187,15 @@ class StardownBot:
         if not self._is_admin(update.effective_user.id):
             return
         if not context.args or not context.args[0].isdigit():
-            await update.effective_message.reply_text("فرمت صحیح: <code>/allow 123456789</code>", parse_mode=ParseMode.HTML)
+            await update.effective_message.reply_text(
+                "فرمت صحیح: <code>/allow 123456789</code>",
+                parse_mode=ParseMode.HTML,
+            )
             return
         uid = int(context.args[0])
         self.settings.allowed_ids.add(uid)
         await update.effective_message.reply_text(
-            f"کاربر <code>{uid}</code> به لیست مجاز اضافه شد.",
+            f"کاربر با شناسه <code>{to_persian_digits(uid)}</code> به لیست مجاز اضافه شد.",
             parse_mode=ParseMode.HTML,
         )
 
@@ -1009,7 +1205,7 @@ class StardownBot:
         if not self._is_admin(update.effective_user.id):
             await update.effective_message.reply_text("این دستور فقط برای ادمین بات فعال است.")
             return
-        status_msg = await update.effective_message.reply_text("⏳ در حال بروزرسانی هسته دانلود Stardown...")
+        status_msg = await update.effective_message.reply_text("⏳ در حال بروزرسانی هسته دانلود استارداون...")
         proc = await asyncio.create_subprocess_exec(
             sys.executable,
             "-m",
@@ -1022,10 +1218,10 @@ class StardownBot:
         )
         _, stderr = await proc.communicate()
         if proc.returncode == 0:
-            await status_msg.edit_text("✅ هسته دانلود Stardown با موفقیت به آخرین نسخه بروزرسانی شد.")
+            await status_msg.edit_text("✅ هسته دانلود استارداون با موفقیت به آخرین نسخه بروزرسانی شد.")
         else:
-            err_tail = stderr.decode("utf-8", errors="ignore")[-200:]
-            await status_msg.edit_text(f"⚠️ بروزرسانی با خطا مواجه شد:\\n{esc(err_tail)}", parse_mode=ParseMode.HTML)
+            logger.warning("Core update failed: %s", stderr.decode("utf-8", errors="ignore")[-300:])
+            await status_msg.edit_text("⚠️ بروزرسانی هسته با خطا مواجه شد. لطفاً اتصال اینترنت سرور را بررسی کنید.")
 
     async def handle_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         msg = update.effective_message
@@ -1066,10 +1262,7 @@ class StardownBot:
         if not await self._check_force_join(update, context):
             return
         if not match:
-            await msg.reply_text(
-                "لطفاً یک لینک معتبر که با <code>https://</code> شروع شود ارسال کنید.",
-                parse_mode=ParseMode.HTML,
-            )
+            await msg.reply_text("لطفاً یک لینک معتبر و کامل ارسال کنید تا دانلود آن شروع شود.")
             return
 
         url = match.group(0)
@@ -1116,24 +1309,20 @@ class StardownBot:
             return
 
         req_id = uuid.uuid4().hex[:10]
-        mins, secs = divmod(info.duration, 60)
-        dur_text = f"{mins:02d}:{secs:02d}" if info.duration else "نامشخص"
+        dur_text = format_duration_persian(info.duration)
 
         keyboard = InlineKeyboardMarkup(
             [
                 [InlineKeyboardButton("⚡ دانلود فوری (بهترین کیفیت)", callback_data=f"dl:{req_id}:best")],
                 [
-                    InlineKeyboardButton("🎬 1080p Full HD", callback_data=f"dl:{req_id}:1080"),
-                    InlineKeyboardButton("🎬 720p HD", callback_data=f"dl:{req_id}:720"),
+                    InlineKeyboardButton("🎬 کیفیت ۱۰۸۰ (فول اچ‌دی)", callback_data=f"dl:{req_id}:1080"),
+                    InlineKeyboardButton("🎬 کیفیت ۷۲۰ (اچ‌دی)", callback_data=f"dl:{req_id}:720"),
                 ],
                 [
-                    InlineKeyboardButton("📱 480p کم‌حجم", callback_data=f"dl:{req_id}:480"),
-                    InlineKeyboardButton(
-                        f"🎵 فقط صدا ({self.settings.audio_format.upper()})",
-                        callback_data=f"dl:{req_id}:audio",
-                    ),
+                    InlineKeyboardButton("📱 کیفیت ۴۸۰ (کم‌حجم)", callback_data=f"dl:{req_id}:480"),
+                    InlineKeyboardButton("🎵 فقط فایل صوتی", callback_data=f"dl:{req_id}:audio"),
                 ],
-                [InlineKeyboardButton("✖️ لغو", callback_data=f"cancel:{req_id}")],
+                [InlineKeyboardButton("✖️ انصراف", callback_data=f"cancel:{req_id}")],
             ]
         )
 
@@ -1230,9 +1419,9 @@ class StardownBot:
         silent_on_unsupported: bool,
         delete_status_on_done: bool,
     ) -> None:
-        quality_label = QUALITY_LABELS.get(preset, preset)
+        quality_label = QUALITY_LABELS.get(preset, "بهترین کیفیت")
         if preset == "audio":
-            quality_label = f"صدا ({self.settings.audio_format.upper()})"
+            quality_label = AUDIO_LABELS.get(self.settings.audio_format, "فقط فایل صوتی")
 
         init_data = {
             "stage": "downloading",
@@ -1254,28 +1443,39 @@ class StardownBot:
             reply_to_message_id=reply_to_message_id,
         )
 
+        progress_busy = False
+
         async def _on_progress(stage: str, pct: float, speed: str, eta: str, size_text: str) -> None:
-            detail = (
-                "در حال دریافت فایل از سرور مبدأ..."
-                if stage == "downloading"
-                else "در حال ادغام و بهینه‌سازی فایل..."
-            )
-            payload = {
-                "stage": stage,
-                "title": title_hint,
-                "quality": quality_label,
-                "pct": pct,
-                "speed": speed,
-                "eta": eta,
-                "size": size_text,
-                "detail": detail,
-            }
-            await self.widgets.update(
-                bot,
-                status_handle,
-                payload,
-                render_progress_fallback_html(payload),
-            )
+            nonlocal progress_busy
+            if progress_busy:
+                return
+            progress_busy = True
+            try:
+                detail = (
+                    "در حال دریافت فایل از سرور مبدأ..."
+                    if stage == "downloading"
+                    else "در حال ادغام و بهینه‌سازی نهایی..."
+                )
+                payload = {
+                    "stage": stage,
+                    "title": title_hint,
+                    "quality": quality_label,
+                    "pct": pct,
+                    "speed": speed,
+                    "eta": eta,
+                    "size": size_text,
+                    "detail": detail,
+                }
+                await self.widgets.update(
+                    bot,
+                    status_handle,
+                    payload,
+                    render_progress_fallback_html(payload),
+                )
+            except TelegramError:
+                pass
+            finally:
+                progress_busy = False
 
         result = None
         try:
@@ -1293,8 +1493,8 @@ class StardownBot:
                     "eta": "—",
                     "size": size_text,
                     "detail": (
-                        f"حجم فایل ({size_text}) از سقف مجاز ({self.settings.max_file_size_mb} MB) بیشتر است. "
-                        "کیفیت پایین‌تری انتخاب کنید."
+                        f"حجم فایل ({size_text}) از سقف مجاز ({self._limit_label()}) بیشتر است. "
+                        "لطفاً کیفیت پایین‌تری انتخاب کنید."
                     ),
                 }
                 await self.widgets.update(
@@ -1322,49 +1522,82 @@ class StardownBot:
                 render_progress_fallback_html(upload_data),
             )
 
-            await bot.send_chat_action(
-                chat_id=chat_id,
-                action=ChatAction.UPLOAD_AUDIO if result.is_audio else ChatAction.UPLOAD_VIDEO,
-            )
+            try:
+                await bot.send_chat_action(
+                    chat_id=chat_id,
+                    action=ChatAction.UPLOAD_AUDIO if result.is_audio else ChatAction.UPLOAD_VIDEO,
+                )
+            except TelegramError:
+                pass
 
-            caption = f"✨ <b>{esc(result.title)}</b>\\n\\n⚡ <b>Stardown</b>"
-            with result.file_path.open("rb") as media_fp:
-                if result.is_audio:
-                    await bot.send_audio(
-                        chat_id=chat_id,
-                        audio=media_fp,
-                        title=result.title,
-                        duration=result.duration or None,
-                        caption=caption,
-                        parse_mode=ParseMode.HTML,
-                        reply_to_message_id=reply_to_message_id,
-                    )
-                else:
-                    await bot.send_video(
-                        chat_id=chat_id,
-                        video=media_fp,
-                        duration=result.duration or None,
-                        width=result.width,
-                        height=result.height,
-                        supports_streaming=True,
-                        caption=caption,
-                        parse_mode=ParseMode.HTML,
-                        reply_to_message_id=reply_to_message_id,
-                    )
+            bot_tag = await self._get_bot_mention(bot)
+            icon = "🎵" if result.is_audio else "🎬"
+            caption = f"{icon} <b>{esc(result.title[:220])}</b>\\n\\n📥 {esc(bot_tag)}"
+
+            upload_timed_out = False
+            try:
+                with result.file_path.open("rb") as media_fp:
+                    if result.is_audio:
+                        await bot.send_audio(
+                            chat_id=chat_id,
+                            audio=media_fp,
+                            title=result.title,
+                            duration=result.duration or None,
+                            caption=caption,
+                            parse_mode=ParseMode.HTML,
+                            reply_to_message_id=reply_to_message_id,
+                            read_timeout=600,
+                            write_timeout=600,
+                            connect_timeout=60,
+                            pool_timeout=60,
+                        )
+                    else:
+                        await bot.send_video(
+                            chat_id=chat_id,
+                            video=media_fp,
+                            duration=result.duration or None,
+                            width=result.width,
+                            height=result.height,
+                            supports_streaming=True,
+                            caption=caption,
+                            parse_mode=ParseMode.HTML,
+                            reply_to_message_id=reply_to_message_id,
+                            read_timeout=600,
+                            write_timeout=600,
+                            connect_timeout=60,
+                            pool_timeout=60,
+                        )
+            except (TimedOut, TimeoutError):
+                # Large uploads often finish on Telegram servers before the HTTP response returns;
+                # never show a false error card when the media is already being delivered.
+                upload_timed_out = True
+                logger.info(
+                    "Telegram upload response timed out for %s (size=%s); media likely delivered",
+                    url,
+                    size_text,
+                )
+
+            # Immediately purge downloaded file from server disk right after upload completes
+            self.extractor.cleanup(result.work_dir, result.file_path)
 
             self.total_downloads += 1
             if delete_status_on_done:
                 await self.widgets.delete(bot, status_handle)
             else:
+                done_detail = (
+                    "فایل به تلگرام ارسال شد؛ ممکن است نمایش آن چند لحظه زمان ببرد."
+                    if upload_timed_out
+                    else "فایل با موفقیت ارسال و از حافظه سرور پاک‌سازی شد."
+                )
                 done_data = {
                     "stage": "done",
                     "title": result.title,
                     "quality": quality_label,
                     "pct": 100,
                     "speed": "—",
-                    "eta": "00:00",
+                    "eta": "۰ ثانیه",
                     "size": size_text,
-                    "detail": "فایل با موفقیت ارسال شد.",
+                    "detail": done_detail,
                 }
                 await self.widgets.update(
                     bot,
@@ -1394,8 +1627,8 @@ class StardownBot:
                 render_progress_fallback_html(err_data),
             )
         finally:
-            if result:
-                self.extractor.cleanup(result.work_dir)
+            if result is not None:
+                self.extractor.cleanup(result.work_dir, result.file_path)
 
     @staticmethod
     def _is_endpoint_reachable(url: str, timeout: float = 2.5) -> bool:
@@ -1425,10 +1658,12 @@ class StardownBot:
             .token(self.settings.bot_token)
             .concurrent_updates(True)
             .connection_pool_size(32)
-            .pool_timeout(30)
-            .read_timeout(120)
-            .write_timeout(120)
+            .connect_timeout(30)
+            .pool_timeout(60)
+            .read_timeout(300)
+            .write_timeout(300)
             .post_init(self._post_init)
+            .post_shutdown(self._post_shutdown)
         )
         if self.settings.bot_api_mode == "local_api" and self.settings.local_bot_api_url:
             base, file_base = self._normalize_local_api_urls(self.settings.local_bot_api_url)

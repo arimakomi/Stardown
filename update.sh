@@ -200,9 +200,9 @@ sync_repo_code() {
 
   if [[ -d "${INSTALL_DIR}/.git" ]]; then
     info "Fetching latest source from ${REPO_URL} (branch: ${REPO_BRANCH})..."
-    git -C "${INSTALL_DIR}" remote set-url origin "${REPO_URL}" >/dev/null 2>&1 || true
-    git -C "${INSTALL_DIR}" fetch --depth 1 origin "${REPO_BRANCH}"
-    git -C "${INSTALL_DIR}" checkout -B "${REPO_BRANCH}" "origin/${REPO_BRANCH}" --force
+    git -c safe.directory="${INSTALL_DIR}" -C "${INSTALL_DIR}" remote set-url origin "${REPO_URL}" >/dev/null 2>&1 || true
+    git -c safe.directory="${INSTALL_DIR}" -C "${INSTALL_DIR}" fetch --depth 1 origin "${REPO_BRANCH}"
+    git -c safe.directory="${INSTALL_DIR}" -C "${INSTALL_DIR}" checkout -B "${REPO_BRANCH}" "origin/${REPO_BRANCH}" --force
     ok "Source code updated via git."
   else
     warn "Legacy non-git installation detected in ${INSTALL_DIR}. Migrating safely while preserving .env, data/, downloads/, and venv..."

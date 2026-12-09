@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import re
 import shutil
 import time
 import uuid
@@ -17,6 +16,46 @@ from config import Settings
 
 # (stage, pct, speed, eta, size_text)
 ProgressCallback = Callable[[str, float, str, str, str], Coroutine[Any, Any, None]]
+
+_PERSIAN_DIGITS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
+
+_PLATFORM_FA_MAP: dict[str, str] = {
+    "youtube": "یوتیوب",
+    "youtubetab": "یوتیوب",
+    "instagram": "اینستاگرام",
+    "tiktok": "تیک‌تاک",
+    "twitter": "ایکس (توییتر)",
+    "x": "ایکس (توییتر)",
+    "aparat": "آپارات",
+    "soundcloud": "ساندکلود",
+    "reddit": "ردیت",
+    "pinterest": "پینترست",
+    "facebook": "فیسبوک",
+    "twitch": "توییچ",
+    "vimeo": "ویمیو",
+    "dailymotion": "دیلی‌موشن",
+    "telegram": "تلگرام",
+    "vk": "وی‌کی",
+    "spotify": "اسپاتیفای",
+    "bilibili": "بیلی‌بیلی",
+    "generic": "لینک مستقیم",
+}
+
+
+def to_persian_digits(value: str | int | float) -> str:
+    return str(value).translate(_PERSIAN_DIGITS)
+
+
+def localize_platform(raw_extractor: str | None) -> str:
+    if not raw_extractor:
+        return "رسانه آنلاین"
+    key = raw_extractor.strip().lower()
+    if key in _PLATFORM_FA_MAP:
+        return _PLATFORM_FA_MAP[key]
+    for prefix, fa_name in _PLATFORM_FA_MAP.items():
+        if prefix in key:
+            return fa_name
+    return "رسانه آنلاین"
 
 
 @dataclass(slots=True)
@@ -43,35 +82,74 @@ class DownloadResult:
     work_dir: Path
 
 
-def format_bytes_human(num_bytes: int | float) -> str:
+def format_bytes_human(num_bytes: int | float | None) -> str:
     if not num_bytes or num_bytes <= 0:
         return "—"
     mb = num_bytes / (1024 * 1024)
     if mb >= 1024:
-        return f"{mb / 1024:.2f} GB"
+        return f"{to_persian_digits(f'{mb / 1024:.2f}')} گیگابایت"
     if mb >= 1:
-        return f"{mb:.1f} MB"
-    return f"{num_bytes / 1024:.0f} KB"
+        return f"{to_persian_digits(f'{mb:.1f}')} مگابایت"
+    return f"{to_persian_digits(f'{num_bytes / 1024:.0f}')} کیلوبایت"
+
+
+def format_speed_persian(bps: float | int | None) -> str:
+    if not bps or bps <= 0:
+        return "—"
+    mb_s = bps / (1024 * 1024)
+    if mb_s >= 1:
+        return f"{to_persian_digits(f'{mb_s:.1f}')} مگابایت/ثانیه"
+    kb_s = bps / 1024
+    if kb_s >= 1:
+        return f"{to_persian_digits(f'{kb_s:.0f}')} کیلوبایت/ثانیه"
+    return f"{to_persian_digits(f'{bps:.0f}')} بایت/ثانیه"
+
+
+def format_duration_persian(seconds: int | float | None) -> str:
+    if not seconds or seconds <= 0:
+        return "نامشخص"
+    total = int(seconds)
+    hrs, rem = divmod(total, 3600)
+    mins, secs = divmod(rem, 60)
+    if hrs:
+        return to_persian_digits(f"{hrs:02d}:{mins:02d}:{secs:02d}")
+    return to_persian_digits(f"{mins:02d}:{secs:02d}")
+
+
+def format_eta_persian(seconds: int | float | None) -> str:
+    if seconds is None or seconds < 0:
+        return "—"
+    total = int(seconds)
+    if total == 0:
+        return "چند لحظه"
+    mins, secs = divmod(total, 60)
+    if mins >= 60:
+        hrs, mins = divmod(mins, 60)
+        return f"{to_persian_digits(hrs)} ساعت و {to_persian_digits(mins)} دقیقه"
+    if mins > 0:
+        return f"{to_persian_digits(mins)} دقیقه و {to_persian_digits(secs)} ثانیه"
+    return f"{to_persian_digits(secs)} ثانیه"
 
 
 def sanitize_user_error(exc: Exception) -> str:
-    """Convert raw extraction errors into clean Persian messages without naming internal tools."""
+    """Convert raw extraction errors into 100% Persian messages without naming internal tools."""
     raw = str(exc) or ""
     low = raw.lower()
-    if "unsupported url" in low or "is not a valid url" in low:
+    if "unsupported url" in low or "is not a valid url" in low or "no video formats" in low:
         return "این لینک شامل رسانه قابل دانلود نیست یا پشتیبانی نمی‌شود."
-    if "sign in to confirm" in low or "login required" in low or "cookies" in low or "private" in low:
+    if "sign in to confirm" in low or "login required" in low or "cookies" in low or "private" in low or "account" in low:
         return "این محتوا خصوصی است یا نیاز به احراز هویت دارد. ادمین می‌تواند فایل کوکی سرور را تنظیم کند."
-    if "video unavailable" in low or "not available" in low or "removed" in low:
-        return "این ویدئو حذف شده یا در دسترس نیست."
-    if "file is larger than max-filesize" in low or "max_filesize" in low:
+    if "video unavailable" in low or "not available" in low or "removed" in low or "404" in low:
+        return "این رسانه حذف شده یا در دسترس نیست."
+    if "file is larger than max-filesize" in low or "max_filesize" in low or "too large" in low:
         return "حجم فایل از سقف مجاز فعلی سرور بیشتر است. لطفاً کیفیت پایین‌تری انتخاب کنید."
-    if "timed out" in low or "connection" in low or "proxy" in low:
+    if "timed out" in low or "timeout" in low or "connection" in low or "proxy" in low or "network" in low:
         return "ارتباط با سرور مبدأ با وقفه مواجه شد. لطفاً چند لحظه بعد دوباره تلاش کنید."
-    cleaned = re.sub(r"(?i)(yt[-_]?dlp|youtube[-_]?dl|ffmpeg|ffprobe|error:|warning:)", "", raw)
-    cleaned = re.sub(r"https?://\S+", "", cleaned)
-    cleaned = re.sub(r"\s+", " ", cleaned).strip(" :.-")
-    return cleaned[:180] if cleaned else "دریافت این لینک با خطا مواجه شد. لطفاً دوباره امتحان کنید."
+    if "age" in low and "restrict" in low:
+        return "این محتوا دارای محدودیت سنی است و نیاز به تنظیم کوکی دارد."
+    if "copyright" in low or "blocked" in low or "geo" in low:
+        return "این رسانه به دلیل محدودیت منطقه‌ای یا حق نشر قابل دریافت نیست."
+    return "دریافت این لینک با خطا مواجه شد. لطفاً از سالم بودن لینک اطمینان حاصل کرده و دوباره تلاش کنید."
 
 
 def is_unsupported_media_error(exc: Exception) -> bool:
@@ -100,14 +178,17 @@ class StardownExtractor:
             "noplaylist": True,
             "geo_bypass": True,
             "cachedir": False,
-            "retries": 3,
-            "fragment_retries": 3,
-            "extractor_retries": 2,
-            "file_access_retries": 2,
-            "concurrent_fragment_downloads": 8,
-            "http_chunk_size": 10 * 1024 * 1024,
+            "source_address": "0.0.0.0",
+            "continuedl": True,
+            "retries": 6,
+            "fragment_retries": 6,
+            "extractor_retries": 3,
+            "file_access_retries": 3,
+            "concurrent_fragment_downloads": 4,
+            "http_chunk_size": 4 * 1024 * 1024,
+            "throttledratelimit": 100_000,
             "buffersize": 65536,
-            "socket_timeout": 20,
+            "socket_timeout": 15,
             "nocheckcertificate": False,
         }
         if self.settings.effective_ytdlp_proxy:
@@ -128,7 +209,7 @@ class StardownExtractor:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 return ydl.extract_info(url, download=False)
 
-        raw = await loop.run_in_executor(None, _extract)
+        raw = await asyncio.wait_for(loop.run_in_executor(None, _extract), timeout=45)
         if not raw:
             raise ValueError("هیچ رسانه‌ای در این لینک پیدا نشد.")
 
@@ -139,7 +220,7 @@ class StardownExtractor:
             url=url,
             title=(entry.get("title") or "رسانه بدون عنوان")[:160],
             uploader=str(entry.get("uploader") or entry.get("channel") or "نامشخص")[:60],
-            platform=str(entry.get("extractor_key") or "Web")[:40],
+            platform=localize_platform(entry.get("extractor_key")),
             duration=int(entry.get("duration") or 0),
             thumbnail=entry.get("thumbnail"),
             is_playlist=is_playlist,
@@ -165,6 +246,7 @@ class StardownExtractor:
         if preset == "best" and max_mb <= 50:
             cap = f"{max(10, max_mb - 2)}M"
             return (
+                f"bv*[height<=1080][vcodec^=avc1][ext=mp4][filesize<{cap}]+ba[ext=m4a]/"
                 f"bv*[height<=1080][ext=mp4][filesize<{cap}]+ba[ext=m4a]/"
                 f"bv*[height<=720][ext=mp4][filesize<{cap}]+ba[ext=m4a]/"
                 f"b[ext=mp4][filesize<{cap}]/b[filesize<{cap}]/"
@@ -174,10 +256,10 @@ class StardownExtractor:
             )
 
         height_map = {
-            "1080": "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/best",
-            "720": "bv*[height<=720][ext=mp4]+ba[ext=m4a]/bv*[height<=720]+ba/b[height<=720]/best",
-            "480": "bv*[height<=480][ext=mp4]+ba[ext=m4a]/bv*[height<=480]+ba/b[height<=480]/best",
-            "best": "bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/best",
+            "1080": "bv*[height<=1080][vcodec^=avc1][ext=mp4]+ba[ext=m4a]/bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/best",
+            "720": "bv*[height<=720][vcodec^=avc1][ext=mp4]+ba[ext=m4a]/bv*[height<=720][ext=mp4]+ba[ext=m4a]/bv*[height<=720]+ba/b[height<=720]/best",
+            "480": "bv*[height<=480][vcodec^=avc1][ext=mp4]+ba[ext=m4a]/bv*[height<=480][ext=mp4]+ba[ext=m4a]/bv*[height<=480]+ba/b[height<=480]/best",
+            "best": "bv*[vcodec^=avc1][ext=mp4]+ba[ext=m4a]/bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/best",
         }
         selector = height_map.get(preset, height_map["best"])
         return selector, [], False
@@ -211,20 +293,20 @@ class StardownExtractor:
                     downloaded = status.get("downloaded_bytes") or 0
                     pct = min(99.0, (downloaded / total * 100.0)) if total else 0.0
                     now = time.monotonic()
-                    if (now - last_emit_ts >= 1.1 and pct - last_pct >= 4.0) or (pct - last_pct >= 14.0):
+                    if (now - last_emit_ts >= 2.0 and pct - last_pct >= 5.0) or (pct - last_pct >= 18.0):
                         last_emit_ts = now
                         last_pct = pct
-                        speed = (status.get("_speed_str") or "").strip() or "—"
-                        eta = (status.get("_eta_str") or "").strip() or "—"
+                        speed = format_speed_persian(status.get("speed"))
+                        eta = format_eta_persian(status.get("eta"))
                         size_text = format_bytes_human(total or downloaded)
                         _emit("downloading", pct, speed, eta, size_text)
                 elif st == "finished":
                     total = status.get("total_bytes") or status.get("downloaded_bytes") or 0
-                    _emit("processing", 100.0, "—", "00:00", format_bytes_human(total))
+                    _emit("processing", 100.0, "—", "چند لحظه", format_bytes_human(total))
 
             def _post_hook(status: dict[str, Any]) -> None:
                 if status.get("status") == "started":
-                    _emit("processing", 100.0, "—", "00:00", "—")
+                    _emit("processing", 100.0, "—", "چند لحظه", "—")
 
             def _run() -> DownloadResult:
                 opts: dict[str, Any] = {
@@ -233,6 +315,7 @@ class StardownExtractor:
                     "outtmpl": str(work_dir / "%(title).70s.%(ext)s"),
                     "merge_output_format": None if is_audio else "mp4",
                     "postprocessors": postprocessors,
+                    "postprocessor_args": {} if is_audio else {"merger": ["-movflags", "+faststart"]},
                     "progress_hooks": [_progress_hook],
                     "postprocessor_hooks": [_post_hook],
                     "max_filesize": self.settings.max_file_size_mb * 1024 * 1024,
@@ -256,7 +339,7 @@ class StardownExtractor:
                 return DownloadResult(
                     file_path=out_file,
                     title=str(info.get("title") or out_file.stem)[:180],
-                    platform=str(info.get("extractor_key") or "Media")[:40],
+                    platform=localize_platform(info.get("extractor_key")),
                     duration=int(info.get("duration") or 0),
                     width=info.get("width"),
                     height=info.get("height"),
@@ -266,11 +349,39 @@ class StardownExtractor:
                 )
 
             try:
-                return await loop.run_in_executor(None, _run)
-            except Exception:
-                shutil.rmtree(work_dir, ignore_errors=True)
+                return await asyncio.wait_for(loop.run_in_executor(None, _run), timeout=480)
+            except BaseException:
+                self.cleanup(work_dir)
                 raise
 
     @staticmethod
-    def cleanup(work_dir: Path) -> None:
-        shutil.rmtree(work_dir, ignore_errors=True)
+    def cleanup(work_dir: Path, file_path: Path | None = None) -> None:
+        """Immediately remove downloaded file and its temporary directory from disk."""
+        if file_path is not None:
+            try:
+                file_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        try:
+            shutil.rmtree(work_dir, ignore_errors=True)
+        except OSError:
+            pass
+
+    def purge_stale_downloads(self, max_age_seconds: int = 1800) -> int:
+        """Remove any leftover files or temporary folders from previous crashed/interrupted runs."""
+        removed = 0
+        now = time.time()
+        if not self.settings.download_dir.exists():
+            return 0
+        for item in self.settings.download_dir.iterdir():
+            try:
+                age = now - item.stat().st_mtime
+                if max_age_seconds <= 0 or age >= max_age_seconds:
+                    if item.is_dir():
+                        shutil.rmtree(item, ignore_errors=True)
+                    else:
+                        item.unlink(missing_ok=True)
+                    removed += 1
+            except OSError:
+                pass
+        return removed

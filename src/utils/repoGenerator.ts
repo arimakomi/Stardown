@@ -1173,24 +1173,100 @@ cmd_update() {
   local old_ytdlp="unknown"
   [[ -x "\${VENV_DIR}/bin/yt-dlp" ]] && old_ytdlp="\$("\${VENV_DIR}/bin/yt-dlp" --version 2>/dev/null || echo 'unknown')"
 
+  local repo_slug repo_branch repo_url old_commit new_commit
+  repo_slug="\$(get_env_val GITHUB_REPO)"
+  [[ -z "\${repo_slug}" ]] && repo_slug="${sanitizeSlug(config.githubUsername, 'arimakomi')}/${sanitizeSlug(config.repoName, 'Stardown')}"
+  repo_branch="\$(get_env_val GITHUB_BRANCH)"
+  [[ -z "\${repo_branch}" ]] && repo_branch="${config.branch.trim() || 'main'}"
+  repo_url="https://github.com/\${repo_slug}.git"
+
+  old_commit="legacy"
+  if [[ -d "\${INSTALL_DIR}/.git" ]]; then
+    old_commit="\$(git -c safe.directory="\${INSTALL_DIR}" -C "\${INSTALL_DIR}" rev-parse --short HEAD 2>/dev/null || echo 'unknown')"
+  fi
+
   if [[ "\${target}" == "all" || "\${target}" == "bot" ]]; then
-    info "Pulling latest Stardown updates from GitHub..."
-    git -C "\${INSTALL_DIR}" pull --ff-only
-    "\${VENV_DIR}/bin/pip" install --upgrade -r "\${INSTALL_DIR}/requirements.txt" --quiet
+    if ! command -v git >/dev/null 2>&1; then
+      err "git is required for updating Stardown. Install git and retry."
+      return 1
+    fi
+
+    # Automatic pre-update safety backup of .env & cookies.txt
+    local bkp_dir="/var/backups/stardown"
+    if [[ -f "\${ENV_FILE}" || -f "\${COOKIES_FILE}" ]]; then
+      mkdir -p "\${bkp_dir}" && chmod 700 "\${bkp_dir}"
+      local bkp_items=()
+      [[ -f "\${ENV_FILE}" ]] && bkp_items+=(".env")
+      [[ -f "\${COOKIES_FILE}" ]] && bkp_items+=("data/cookies.txt")
+      local bkp_file="\${bkp_dir}/stardown-pre-update-\$(date +%Y%m%d-%H%M%S).tar.gz"
+      tar -czf "\${bkp_file}" -C "\${INSTALL_DIR}" "\${bkp_items[@]}" 2>/dev/null && chmod 600 "\${bkp_file}" || true
+      info "Backup saved: \${bkp_file}"
+    fi
+
+    info "Updating Stardown source from \${repo_slug} (\${repo_branch})..."
+    if [[ -d "\${INSTALL_DIR}/.git" ]]; then
+      git -c safe.directory="\${INSTALL_DIR}" -C "\${INSTALL_DIR}" remote set-url origin "\${repo_url}" >/dev/null 2>&1 || true
+      git -c safe.directory="\${INSTALL_DIR}" -C "\${INSTALL_DIR}" fetch --depth 1 origin "\${repo_branch}"
+      git -c safe.directory="\${INSTALL_DIR}" -C "\${INSTALL_DIR}" checkout -B "\${repo_branch}" "origin/\${repo_branch}" --force
+    else
+      warn "Legacy non-git installation detected; migrating tracked files safely..."
+      local tmp_clone
+      tmp_clone="\$(mktemp -d /tmp/stardown-cli-update.XXXXXX)"
+      git clone --depth 1 --branch "\${repo_branch}" "\${repo_url}" "\${tmp_clone}"
+      rm -rf "\${INSTALL_DIR}/.git"
+      cp -a "\${tmp_clone}/.git" "\${INSTALL_DIR}/.git"
+      for f in install.sh update.sh stardown-cli.sh publish-github.sh bot.py widgets.py downloader.py config.py requirements.txt .env.example Dockerfile docker-compose.yml README.md .gitignore; do
+        [[ -f "\${tmp_clone}/\${f}" ]] && cp -f "\${tmp_clone}/\${f}" "\${INSTALL_DIR}/\${f}"
+      done
+      rm -rf "\${tmp_clone}"
+    fi
+
+    chmod +x "\${INSTALL_DIR}/install.sh" "\${INSTALL_DIR}/update.sh" "\${INSTALL_DIR}/stardown-cli.sh" "\${INSTALL_DIR}/publish-github.sh" 2>/dev/null || true
+
+    # Migrate any newly added .env keys without touching existing tokens or settings
+    if [[ -f "\${ENV_FILE}" && -f "\${INSTALL_DIR}/.env.example" ]]; then
+      local added_keys=()
+      while IFS= read -r line || [[ -n "\${line}" ]]; do
+        [[ -z "\${line}" || "\${line}" =~ ^[[:space:]]*# || "\${line}" != *=* ]] && continue
+        local k="\${line%%=*}"
+        if ! grep -qE "^\${k}=" "\${ENV_FILE}"; then
+          added_keys+=("\${k}")
+          echo "\${line}" >> "\${ENV_FILE}"
+        fi
+      done < "\${INSTALL_DIR}/.env.example"
+      if [[ \${#added_keys[@]} -gt 0 ]]; then
+        chmod 600 "\${ENV_FILE}"
+        ok "Added new .env keys: \${added_keys[*]}"
+      fi
+    fi
+
+    if [[ ! -x "\${VENV_DIR}/bin/python" ]]; then
+      info "Creating Python virtualenv at \${VENV_DIR}..."
+      python3 -m venv "\${VENV_DIR}"
+    fi
+    "\${VENV_DIR}/bin/pip" install --upgrade pip --quiet || true
+    "\${VENV_DIR}/bin/pip" install --upgrade -r "\${INSTALL_DIR}/requirements.txt" --quiet || \\
+      "\${VENV_DIR}/bin/pip" install --upgrade "python-telegram-bot>=21.6,<23.0" python-dotenv yt-dlp --quiet
+
     if [[ -f "\${INSTALL_DIR}/stardown-cli.sh" ]]; then
       install -m 755 "\${INSTALL_DIR}/stardown-cli.sh" "\${CLI_BIN}"
     fi
-    ok "Updated Stardown source and CLI binary."
+
+    new_commit="\$(git -c safe.directory="\${INSTALL_DIR}" -C "\${INSTALL_DIR}" rev-parse --short HEAD 2>/dev/null || echo 'latest')"
+    ok "Updated Stardown source (\${old_commit} -> \${new_commit}) and CLI binary."
   fi
 
   if [[ "\${target}" == "all" || "\${target}" == "ytdlp" ]]; then
     info "Upgrading yt-dlp from https://github.com/yt-dlp/yt-dlp ..."
-    "\${VENV_DIR}/bin/pip" install --upgrade "git+https://github.com/yt-dlp/yt-dlp.git" --quiet || \\
+    "\${VENV_DIR}/bin/pip" install --upgrade --force-reinstall "git+https://github.com/yt-dlp/yt-dlp.git" --quiet || \\
       "\${VENV_DIR}/bin/pip" install --upgrade yt-dlp --quiet
     local new_ytdlp="\$("\${VENV_DIR}/bin/yt-dlp" --version 2>/dev/null || echo 'latest')"
     ok "yt-dlp updated: \${old_ytdlp} -> \${new_ytdlp}"
   fi
 
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+  fi
   restart_service_quiet
 }
 
@@ -1322,7 +1398,7 @@ cmd_menu() {
       3) cmd_logs 80 ;;
       4) read -r -p "Enter URL to test: " test_url && cmd_test "\${test_url}" || true ;;
       5) require_root_if_needed "restart"; restart_service_quiet ;;
-      6) cmd_update all ;;
+      6) cmd_update all || warn "Update failed. Check connectivity or run: stardown doctor" ;;
       7) cmd_settings_menu ;;
       8) read -r -p "yt-dlp Proxy URL ('socks5://...', 'direct', or 'off'): " yp && cmd_proxy ytdlp "\${yp}" || true ;;
       9) read -r -p "Mode ('standard' / 'local' / 'status'): " m && cmd_mode "\${m}" || true ;;
@@ -1686,9 +1762,9 @@ sync_repo_code() {
 
   if [[ -d "\${INSTALL_DIR}/.git" ]]; then
     info "Fetching latest source from \${REPO_URL} (branch: \${REPO_BRANCH})..."
-    git -C "\${INSTALL_DIR}" remote set-url origin "\${REPO_URL}" >/dev/null 2>&1 || true
-    git -C "\${INSTALL_DIR}" fetch --depth 1 origin "\${REPO_BRANCH}"
-    git -C "\${INSTALL_DIR}" checkout -B "\${REPO_BRANCH}" "origin/\${REPO_BRANCH}" --force
+    git -c safe.directory="\${INSTALL_DIR}" -C "\${INSTALL_DIR}" remote set-url origin "\${REPO_URL}" >/dev/null 2>&1 || true
+    git -c safe.directory="\${INSTALL_DIR}" -C "\${INSTALL_DIR}" fetch --depth 1 origin "\${REPO_BRANCH}"
+    git -c safe.directory="\${INSTALL_DIR}" -C "\${INSTALL_DIR}" checkout -B "\${REPO_BRANCH}" "origin/\${REPO_BRANCH}" --force
     ok "Source code updated via git."
   else
     warn "Legacy non-git installation detected in \${INSTALL_DIR}. Migrating safely while preserving .env, data/, downloads/, and venv..."
