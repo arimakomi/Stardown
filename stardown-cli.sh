@@ -324,9 +324,15 @@ cmd_doctor() {
     local resp
     resp="$(curl "${curl_args[@]}" "${api_endpoint}" 2>/dev/null || true)"
     if echo "${resp}" | grep -q '"ok":true'; then
-      local uname
+      local uname can_read_grp
       uname="$(echo "${resp}" | jq -r '.result.username // "stardown_bot"' 2>/dev/null || echo 'verified')"
+      can_read_grp="$(echo "${resp}" | jq -r '.result.can_read_all_group_messages // false' 2>/dev/null || echo 'false')"
       ok "Telegram Bot API reachable (@${uname}, mode=${api_mode:-standard})${proxy:+ via proxy}."
+      if [[ "${can_read_grp}" == "true" ]]; then
+        ok "Group Privacy Mode: OFF (bot reads all group video links automatically without /dl)."
+      else
+        info "Group Privacy Mode: ON in @BotFather -> promote bot to Admin in groups (or disable Group Privacy in @BotFather) for zero-command group auto-download."
+      fi
     elif [[ "${api_mode}" == "local_api" ]]; then
       err "Local Bot API at ${local_url:-http://127.0.0.1:8081/bot} is NOT reachable! Start telegram-bot-api or run: stardown mode standard"
       issues=$((issues + 1))
@@ -681,12 +687,18 @@ cmd_group() {
     on|enable|true|1)
       require_root_if_needed "group" "on"
       set_env_val "GROUP_AUTO_DOWNLOAD" "true"
+      if [[ -f "${INSTALL_DIR}/data/state.json" ]] && command -v jq >/dev/null 2>&1; then
+        jq '.group_auto_download = true' "${INSTALL_DIR}/data/state.json" > "${INSTALL_DIR}/data/state.json.tmp" && mv "${INSTALL_DIR}/data/state.json.tmp" "${INSTALL_DIR}/data/state.json" || true
+      fi
       ok "Automatic best-quality downloads in Telegram groups enabled."
       restart_service_quiet
       ;;
     off|disable|false|0)
       require_root_if_needed "group" "off"
       set_env_val "GROUP_AUTO_DOWNLOAD" "false"
+      if [[ -f "${INSTALL_DIR}/data/state.json" ]] && command -v jq >/dev/null 2>&1; then
+        jq '.group_auto_download = false' "${INSTALL_DIR}/data/state.json" > "${INSTALL_DIR}/data/state.json.tmp" && mv "${INSTALL_DIR}/data/state.json.tmp" "${INSTALL_DIR}/data/state.json" || true
+      fi
       ok "Automatic downloads in Telegram groups disabled."
       restart_service_quiet
       ;;
@@ -760,6 +772,9 @@ cmd_access() {
     public|whitelist)
       require_root_if_needed "access" "${policy}"
       set_env_val "ACCESS_POLICY" "${policy}"
+      if [[ -f "${INSTALL_DIR}/data/state.json" ]] && command -v jq >/dev/null 2>&1; then
+        jq --arg p "${policy}" '.access_policy = $p' "${INSTALL_DIR}/data/state.json" > "${INSTALL_DIR}/data/state.json.tmp" && mv "${INSTALL_DIR}/data/state.json.tmp" "${INSTALL_DIR}/data/state.json" || true
+      fi
       ok "Access policy set to ${policy}."
       restart_service_quiet
       ;;

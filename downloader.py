@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -122,8 +123,10 @@ _KNOWN_MEDIA_HOSTS: tuple[str, ...] = (
     "youtube.com",
     "youtu.be",
     "music.youtube.com",
+    "youtube-nocookie.com",
     "instagram.com",
     "instagr.am",
+    "ig.me",
     "ddinstagram.com",
     "kkinstagram.com",
     "eeinstagram.com",
@@ -134,6 +137,8 @@ _KNOWN_MEDIA_HOSTS: tuple[str, ...] = (
     "vxtiktok.com",
     "tnktok.com",
     "tfxktok.com",
+    "douyin.com",
+    "iesdouyin.com",
     "twitter.com",
     "x.com",
     "t.co",
@@ -145,6 +150,11 @@ _KNOWN_MEDIA_HOSTS: tuple[str, ...] = (
     "aparat.com",
     "namasha.com",
     "telewebion.com",
+    "tamasha.com",
+    "dalfak.com",
+    "ifilo.net",
+    "mp4.ir",
+    "wisgoon.com",
     "soundcloud.com",
     "on.soundcloud.com",
     "reddit.com",
@@ -157,6 +167,7 @@ _KNOWN_MEDIA_HOSTS: tuple[str, ...] = (
     "facebook.com",
     "fb.watch",
     "fb.com",
+    "fb.gg",
     "twitch.tv",
     "clips.twitch.tv",
     "vimeo.com",
@@ -166,6 +177,8 @@ _KNOWN_MEDIA_HOSTS: tuple[str, ...] = (
     "b23.tv",
     "vk.com",
     "vkvideo.ru",
+    "rutube.ru",
+    "ok.ru",
     "threads.net",
     "threads.com",
     "bsky.app",
@@ -173,13 +186,25 @@ _KNOWN_MEDIA_HOSTS: tuple[str, ...] = (
     "likee.video",
     "kwai.com",
     "rumble.com",
+    "odysee.com",
+    "bitchute.com",
     "kick.com",
     "streamable.com",
+    "streamja.com",
+    "streamff.com",
+    "dubz.co",
+    "catbox.moe",
+    "loom.com",
+    "medal.tv",
+    "ted.com",
     "bandcamp.com",
     "mixcloud.com",
+    "xiaohongshu.com",
+    "xhslink.com",
+    "weibo.com",
+    "nicovideo.jp",
     "imgur.com",
     "coub.com",
-    "ok.ru",
 )
 
 _DIRECT_MEDIA_EXTS: tuple[str, ...] = (
@@ -188,6 +213,12 @@ _DIRECT_MEDIA_EXTS: tuple[str, ...] = (
     ".webm",
     ".mov",
     ".m4v",
+    ".avi",
+    ".flv",
+    ".3gp",
+    ".mpeg",
+    ".mpg",
+    ".ts",
     ".mp3",
     ".m4a",
     ".ogg",
@@ -196,6 +227,13 @@ _DIRECT_MEDIA_EXTS: tuple[str, ...] = (
     ".wav",
     ".aac",
     ".m3u8",
+    ".mpd",
+)
+
+_TG_PUBLIC_POST_RE = re.compile(r"^/(?:s/)?[A-Za-z][A-Za-z0-9_]{3,}/\d+(?:/|$)")
+_BROWSER_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
 _SIZE_UNIT_MULT: dict[str, float] = {
@@ -265,17 +303,33 @@ def platform_emoji(fa_platform: str) -> str:
     return _PLATFORM_EMOJI_MAP.get(fa_platform, "🌐")
 
 
+def is_non_media_telegram_link(url: str) -> bool:
+    """Return True for plain t.me profile/invite links that have no public post ID (not downloadable media)."""
+    try:
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+        path = parsed.path or ""
+    except Exception:
+        return False
+    if host in {"t.me", "telegram.me", "telegram.dog"}:
+        return not bool(_TG_PUBLIC_POST_RE.match(path))
+    return False
+
+
 def is_likely_media_url(url: str) -> bool:
     """Fast heuristic so groups show instant progress for media links without spamming normal web URLs."""
     try:
         parsed = urlparse(normalize_media_url(url))
         host = (parsed.hostname or "").lower()
-        path = (parsed.path or "").lower()
+        path = (parsed.path or "")
+        low_path = path.lower()
     except Exception:
         return False
+    if host in {"t.me", "telegram.me", "telegram.dog"}:
+        return bool(_TG_PUBLIC_POST_RE.match(path))
     if any(host == h or host.endswith(f".{h}") for h in _KNOWN_MEDIA_HOSTS):
         return True
-    if any(path.endswith(ext) for ext in _DIRECT_MEDIA_EXTS):
+    if any(low_path.endswith(ext) for ext in _DIRECT_MEDIA_EXTS):
         return True
     return False
 
@@ -770,6 +824,82 @@ class StardownExtractor:
             is_audio_only=(not has_video and max_height == 0),
         )
 
+    async def sniff_direct_media_url(self, url: str) -> tuple[bool, str]:
+        """Follow shortlinks & inspect HTTP Content-Type/Content-Disposition in <2.5s to catch direct video links from ANY host."""
+        norm_url = normalize_media_url(url)
+        if is_likely_media_url(norm_url):
+            return True, norm_url
+
+        loop = asyncio.get_running_loop()
+
+        def _sniff() -> tuple[bool, str]:
+            proxy = self.settings.effective_ytdlp_proxy
+            curl_bin = shutil.which("curl")
+            if curl_bin:
+                cmd = [
+                    curl_bin,
+                    "-sSL",
+                    "--max-redirs",
+                    "5",
+                    "--connect-timeout",
+                    "3",
+                    "--max-time",
+                    "4",
+                    "-A",
+                    _BROWSER_UA,
+                    "--range",
+                    "0-0",
+                    "-o",
+                    os.devnull if "os" in globals() else "/dev/null",
+                    "-D",
+                    "-",
+                    "-w",
+                    "\n__FINAL_URL__:%{url_effective}\n__CT__:%{content_type}",
+                ]
+                if proxy:
+                    cmd.extend(["--proxy", "socks5h://" + proxy[9:] if proxy.lower().startswith("socks5://") else proxy])
+                cmd.append(norm_url)
+                res = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                out = res.stdout.decode("utf-8", errors="ignore")
+                final_url = norm_url
+                ct = ""
+                for line in out.splitlines():
+                    if line.startswith("__FINAL_URL__:"):
+                        cand = line.split(":", 1)[1].strip()
+                        if cand.startswith(("http://", "https://")):
+                            final_url = normalize_media_url(cand)
+                    elif line.startswith("__CT__:"):
+                        ct = line.split(":", 1)[1].strip().lower()
+                    elif line.lower().startswith("content-disposition:"):
+                        cd_low = line.lower()
+                        if any(ext in cd_low for ext in _DIRECT_MEDIA_EXTS):
+                            return True, final_url
+                if is_likely_media_url(final_url):
+                    return True, final_url
+                if ct.startswith(("video/", "audio/")) or any(
+                    tok in ct for tok in ("mpegurl", "dash+xml", "mp4", "matroska", "quicktime", "webm")
+                ):
+                    return True, final_url
+                return False, final_url
+
+            req = urllib.request.Request(norm_url, headers={"User-Agent": _BROWSER_UA, "Range": "bytes=0-0"})
+            handlers = [urllib.request.ProxyHandler({"http": proxy, "https": proxy})] if (proxy and not proxy.lower().startswith("socks")) else []
+            opener = urllib.request.build_opener(*handlers)
+            with opener.open(req, timeout=4) as resp:
+                final_url = normalize_media_url(resp.geturl() or norm_url)
+                ct = str(resp.headers.get("Content-Type") or "").lower()
+                cd = str(resp.headers.get("Content-Disposition") or "").lower()
+                if is_likely_media_url(final_url) or any(ext in cd for ext in _DIRECT_MEDIA_EXTS):
+                    return True, final_url
+                if ct.startswith(("video/", "audio/")) or any(tok in ct for tok in ("mpegurl", "dash+xml")):
+                    return True, final_url
+                return False, final_url
+
+        try:
+            return await asyncio.wait_for(loop.run_in_executor(self._probe_pool, _sniff), timeout=5)
+        except Exception:
+            return False, norm_url
+
     async def probe(self, url: str) -> MediaInfo:
         norm_url = normalize_media_url(url)
         cached = self._get_cached_info(norm_url)
@@ -784,8 +914,23 @@ class StardownExtractor:
                 "skip_download": True,
                 "socket_timeout": 15,
             }
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                return ydl.extract_info(norm_url, download=False)
+            try:
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    return ydl.extract_info(norm_url, download=False)
+            except Exception:
+                if is_likely_media_url(norm_url):
+                    raise
+                parsed = urlparse(norm_url)
+                origin = f"{parsed.scheme or 'https'}://{parsed.netloc}/" if parsed.netloc else norm_url
+                retry_opts = {
+                    **opts,
+                    "http_headers": {
+                        "User-Agent": _BROWSER_UA,
+                        "Referer": origin,
+                    },
+                }
+                with yt_dlp.YoutubeDL(retry_opts) as ydl:
+                    return ydl.extract_info(norm_url, download=False)
 
         raw = await asyncio.wait_for(loop.run_in_executor(self._probe_pool, _extract), timeout=45)
         if not raw:

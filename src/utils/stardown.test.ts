@@ -604,7 +604,7 @@ assert picked_720 is not None and len(picked_720) == 2 and picked_720[0]["height
 picked_aud = ext_inst._select_cached_streams(sample_entry, "audio", has_ffmpeg=True)
 assert picked_aud is not None and len(picked_aud) == 1 and picked_aud[0]["ext"] == "m4a"
 
-# Verify multi-URL extraction, smart quality keyboard with size & cover button, and persistent state.json
+# Verify multi-URL extraction, UTF-16 emoji offset safety, bare links, inline buttons, and t.me post filtering
 multi_msg = types.SimpleNamespace(
     text="اول https://youtu.be/aaa111 دوم https://www.instagram.com/reel/bbb222/ تکرار https://youtu.be/aaa111",
     caption=None,
@@ -612,6 +612,38 @@ multi_msg = types.SimpleNamespace(
     caption_entities=None,
 )
 assert stardown_bot.extract_all_urls(multi_msg) == ["https://youtu.be/aaa111", "https://www.instagram.com/reel/bbb222/"]
+
+# Emoji before URL shifts UTF-16 offset by +2 per astral emoji compared to Python str index!
+emoji_txt = "😂🔥 ببین instagram.com/reel/abc12 عالیه"
+emoji_u16_off = len("😂🔥 ببین ".encode("utf-16-le")) // 2
+emoji_u16_len = len("instagram.com/reel/abc12".encode("utf-16-le")) // 2
+emoji_ent = types.SimpleNamespace(type="url", offset=emoji_u16_off, length=emoji_u16_len)
+emoji_msg = types.SimpleNamespace(text=emoji_txt, caption=None, entities=[emoji_ent], caption_entities=None)
+assert stardown_bot.extract_first_url(emoji_msg) == "https://instagram.com/reel/abc12"
+
+# Bare domain & direct video file without http:// or entities + inline button URL
+bare_and_btn_msg = types.SimpleNamespace(
+    text="کلیپ aparat.com/v/z9x8c7 و فایل dl3.moviesite.ir/files/trailer.mp4",
+    caption=None,
+    entities=None,
+    caption_entities=None,
+    reply_markup=types.SimpleNamespace(
+        inline_keyboard=[[types.SimpleNamespace(url="https://anyblog.org/embed/video123")]]
+    ),
+)
+assert stardown_bot.extract_all_urls(bare_and_btn_msg) == [
+    "https://aparat.com/v/z9x8c7",
+    "https://dl3.moviesite.ir/files/trailer.mp4",
+    "https://anyblog.org/embed/video123",
+]
+
+assert downloader.is_non_media_telegram_link("https://t.me/my_channel") is True
+assert downloader.is_non_media_telegram_link("https://t.me/my_channel/542") is False
+assert downloader.is_likely_media_url("https://t.me/my_channel/542") is True
+assert downloader.is_likely_media_url("https://t.me/my_channel") is False
+
+b.bot_username = "stardown_test_bot"
+assert "admin=post_messages+delete_messages" in b._group_invite_url()
 kb = b._build_quality_keyboard("req1", probed_cached)
 kb_texts = [btn.text for row in kb.inline_keyboard for btn in row]
 assert any("۱۰۸۰p" in t and "مگابایت" in t for t in kb_texts), f"Missing size on 1080p button: {kb_texts}"

@@ -103,6 +103,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -221,8 +222,10 @@ _KNOWN_MEDIA_HOSTS: tuple[str, ...] = (
     "youtube.com",
     "youtu.be",
     "music.youtube.com",
+    "youtube-nocookie.com",
     "instagram.com",
     "instagr.am",
+    "ig.me",
     "ddinstagram.com",
     "kkinstagram.com",
     "eeinstagram.com",
@@ -233,6 +236,8 @@ _KNOWN_MEDIA_HOSTS: tuple[str, ...] = (
     "vxtiktok.com",
     "tnktok.com",
     "tfxktok.com",
+    "douyin.com",
+    "iesdouyin.com",
     "twitter.com",
     "x.com",
     "t.co",
@@ -244,6 +249,11 @@ _KNOWN_MEDIA_HOSTS: tuple[str, ...] = (
     "aparat.com",
     "namasha.com",
     "telewebion.com",
+    "tamasha.com",
+    "dalfak.com",
+    "ifilo.net",
+    "mp4.ir",
+    "wisgoon.com",
     "soundcloud.com",
     "on.soundcloud.com",
     "reddit.com",
@@ -256,6 +266,7 @@ _KNOWN_MEDIA_HOSTS: tuple[str, ...] = (
     "facebook.com",
     "fb.watch",
     "fb.com",
+    "fb.gg",
     "twitch.tv",
     "clips.twitch.tv",
     "vimeo.com",
@@ -265,6 +276,8 @@ _KNOWN_MEDIA_HOSTS: tuple[str, ...] = (
     "b23.tv",
     "vk.com",
     "vkvideo.ru",
+    "rutube.ru",
+    "ok.ru",
     "threads.net",
     "threads.com",
     "bsky.app",
@@ -272,13 +285,25 @@ _KNOWN_MEDIA_HOSTS: tuple[str, ...] = (
     "likee.video",
     "kwai.com",
     "rumble.com",
+    "odysee.com",
+    "bitchute.com",
     "kick.com",
     "streamable.com",
+    "streamja.com",
+    "streamff.com",
+    "dubz.co",
+    "catbox.moe",
+    "loom.com",
+    "medal.tv",
+    "ted.com",
     "bandcamp.com",
     "mixcloud.com",
+    "xiaohongshu.com",
+    "xhslink.com",
+    "weibo.com",
+    "nicovideo.jp",
     "imgur.com",
     "coub.com",
-    "ok.ru",
 )
 
 _DIRECT_MEDIA_EXTS: tuple[str, ...] = (
@@ -287,6 +312,12 @@ _DIRECT_MEDIA_EXTS: tuple[str, ...] = (
     ".webm",
     ".mov",
     ".m4v",
+    ".avi",
+    ".flv",
+    ".3gp",
+    ".mpeg",
+    ".mpg",
+    ".ts",
     ".mp3",
     ".m4a",
     ".ogg",
@@ -295,6 +326,13 @@ _DIRECT_MEDIA_EXTS: tuple[str, ...] = (
     ".wav",
     ".aac",
     ".m3u8",
+    ".mpd",
+)
+
+_TG_PUBLIC_POST_RE = re.compile(r"^/(?:s/)?[A-Za-z][A-Za-z0-9_]{3,}/\\d+(?:/|$)")
+_BROWSER_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
 _SIZE_UNIT_MULT: dict[str, float] = {
@@ -364,17 +402,33 @@ def platform_emoji(fa_platform: str) -> str:
     return _PLATFORM_EMOJI_MAP.get(fa_platform, "🌐")
 
 
+def is_non_media_telegram_link(url: str) -> bool:
+    """Return True for plain t.me profile/invite links that have no public post ID (not downloadable media)."""
+    try:
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+        path = parsed.path or ""
+    except Exception:
+        return False
+    if host in {"t.me", "telegram.me", "telegram.dog"}:
+        return not bool(_TG_PUBLIC_POST_RE.match(path))
+    return False
+
+
 def is_likely_media_url(url: str) -> bool:
     """Fast heuristic so groups show instant progress for media links without spamming normal web URLs."""
     try:
         parsed = urlparse(normalize_media_url(url))
         host = (parsed.hostname or "").lower()
-        path = (parsed.path or "").lower()
+        path = (parsed.path or "")
+        low_path = path.lower()
     except Exception:
         return False
+    if host in {"t.me", "telegram.me", "telegram.dog"}:
+        return bool(_TG_PUBLIC_POST_RE.match(path))
     if any(host == h or host.endswith(f".{h}") for h in _KNOWN_MEDIA_HOSTS):
         return True
-    if any(path.endswith(ext) for ext in _DIRECT_MEDIA_EXTS):
+    if any(low_path.endswith(ext) for ext in _DIRECT_MEDIA_EXTS):
         return True
     return False
 
@@ -869,6 +923,82 @@ class StardownExtractor:
             is_audio_only=(not has_video and max_height == 0),
         )
 
+    async def sniff_direct_media_url(self, url: str) -> tuple[bool, str]:
+        """Follow shortlinks & inspect HTTP Content-Type/Content-Disposition in <2.5s to catch direct video links from ANY host."""
+        norm_url = normalize_media_url(url)
+        if is_likely_media_url(norm_url):
+            return True, norm_url
+
+        loop = asyncio.get_running_loop()
+
+        def _sniff() -> tuple[bool, str]:
+            proxy = self.settings.effective_ytdlp_proxy
+            curl_bin = shutil.which("curl")
+            if curl_bin:
+                cmd = [
+                    curl_bin,
+                    "-sSL",
+                    "--max-redirs",
+                    "5",
+                    "--connect-timeout",
+                    "3",
+                    "--max-time",
+                    "4",
+                    "-A",
+                    _BROWSER_UA,
+                    "--range",
+                    "0-0",
+                    "-o",
+                    os.devnull if "os" in globals() else "/dev/null",
+                    "-D",
+                    "-",
+                    "-w",
+                    "\\n__FINAL_URL__:%{url_effective}\\n__CT__:%{content_type}",
+                ]
+                if proxy:
+                    cmd.extend(["--proxy", "socks5h://" + proxy[9:] if proxy.lower().startswith("socks5://") else proxy])
+                cmd.append(norm_url)
+                res = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                out = res.stdout.decode("utf-8", errors="ignore")
+                final_url = norm_url
+                ct = ""
+                for line in out.splitlines():
+                    if line.startswith("__FINAL_URL__:"):
+                        cand = line.split(":", 1)[1].strip()
+                        if cand.startswith(("http://", "https://")):
+                            final_url = normalize_media_url(cand)
+                    elif line.startswith("__CT__:"):
+                        ct = line.split(":", 1)[1].strip().lower()
+                    elif line.lower().startswith("content-disposition:"):
+                        cd_low = line.lower()
+                        if any(ext in cd_low for ext in _DIRECT_MEDIA_EXTS):
+                            return True, final_url
+                if is_likely_media_url(final_url):
+                    return True, final_url
+                if ct.startswith(("video/", "audio/")) or any(
+                    tok in ct for tok in ("mpegurl", "dash+xml", "mp4", "matroska", "quicktime", "webm")
+                ):
+                    return True, final_url
+                return False, final_url
+
+            req = urllib.request.Request(norm_url, headers={"User-Agent": _BROWSER_UA, "Range": "bytes=0-0"})
+            handlers = [urllib.request.ProxyHandler({"http": proxy, "https": proxy})] if (proxy and not proxy.lower().startswith("socks")) else []
+            opener = urllib.request.build_opener(*handlers)
+            with opener.open(req, timeout=4) as resp:
+                final_url = normalize_media_url(resp.geturl() or norm_url)
+                ct = str(resp.headers.get("Content-Type") or "").lower()
+                cd = str(resp.headers.get("Content-Disposition") or "").lower()
+                if is_likely_media_url(final_url) or any(ext in cd for ext in _DIRECT_MEDIA_EXTS):
+                    return True, final_url
+                if ct.startswith(("video/", "audio/")) or any(tok in ct for tok in ("mpegurl", "dash+xml")):
+                    return True, final_url
+                return False, final_url
+
+        try:
+            return await asyncio.wait_for(loop.run_in_executor(self._probe_pool, _sniff), timeout=5)
+        except Exception:
+            return False, norm_url
+
     async def probe(self, url: str) -> MediaInfo:
         norm_url = normalize_media_url(url)
         cached = self._get_cached_info(norm_url)
@@ -883,8 +1013,23 @@ class StardownExtractor:
                 "skip_download": True,
                 "socket_timeout": 15,
             }
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                return ydl.extract_info(norm_url, download=False)
+            try:
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    return ydl.extract_info(norm_url, download=False)
+            except Exception:
+                if is_likely_media_url(norm_url):
+                    raise
+                parsed = urlparse(norm_url)
+                origin = f"{parsed.scheme or 'https'}://{parsed.netloc}/" if parsed.netloc else norm_url
+                retry_opts = {
+                    **opts,
+                    "http_headers": {
+                        "User-Agent": _BROWSER_UA,
+                        "Referer": origin,
+                    },
+                }
+                with yt_dlp.YoutubeDL(retry_opts) as ydl:
+                    return ydl.extract_info(norm_url, download=False)
 
         raw = await asyncio.wait_for(loop.run_in_executor(self._probe_pool, _extract), timeout=45)
         if not raw:
@@ -2461,6 +2606,7 @@ from telegram import (
 )
 from telegram.constants import ChatAction, ChatType, MessageEntityType, ParseMode
 from telegram.error import BadRequest, Forbidden, RetryAfter, TelegramError, TimedOut
+import telegram.ext as tg_ext
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -2481,6 +2627,7 @@ from downloader import (
     format_elapsed_persian,
     format_resolution_persian,
     is_likely_media_url,
+    is_non_media_telegram_link,
     is_unsupported_media_error,
     normalize_media_url,
     platform_emoji,
@@ -2513,6 +2660,15 @@ logging.basicConfig(
 logger = logging.getLogger("stardown")
 
 URL_REGEX: Final[re.Pattern[str]] = re.compile(r"""https?://[^\\s<>"']+""", re.IGNORECASE)
+BARE_MEDIA_URL_REGEX: Final[re.Pattern[str]] = re.compile(
+    r"""(?<![A-Za-z0-9@/._])(?:www\\.)?(?:youtube\\.com|youtu\\.be|instagram\\.com|instagr\\.am|ddinstagram\\.com|tiktok\\.com|vm\\.tiktok\\.com|vt\\.tiktok\\.com|x\\.com|twitter\\.com|fxtwitter\\.com|vxtwitter\\.com|fixupx\\.com|aparat\\.com|namasha\\.com|telewebion\\.com|tamasha\\.com|dalfak\\.com|ifilo\\.net|mp4\\.ir|soundcloud\\.com|on\\.soundcloud\\.com|reddit\\.com|redd\\.it|v\\.redd\\.it|pinterest\\.com|pin\\.it|facebook\\.com|fb\\.watch|vimeo\\.com|twitch\\.tv|clips\\.twitch\\.tv|dailymotion\\.com|dai\\.ly|threads\\.net|threads\\.com|bsky\\.app|streamable\\.com|rutube\\.ru|odysee\\.com|rumble\\.com|kick\\.com|bilibili\\.com|b23\\.tv|vk\\.com)/[^\\s<>"']+""",
+    re.IGNORECASE,
+)
+BARE_DIRECT_FILE_REGEX: Final[re.Pattern[str]] = re.compile(
+    r"""(?<![A-Za-z0-9@/._])(?:[A-Za-z0-9-]+\\.)+[A-Za-z]{2,12}/[^\\s<>"']+\\.(?:mp4|mkv|webm|mov|m4v|avi|flv|mp3|m4a|ogg|opus|flac|wav|m3u8|mpd)(?:\\?[^\\s<>"']*)?""",
+    re.IGNORECASE,
+)
+_ANON_GROUP_SYSTEM_IDS: Final[frozenset[int]] = frozenset({777000, 1087968824, 136817688})
 _AUDIO_EXTS: Final[set[str]] = {".mp3", ".m4a", ".ogg", ".opus", ".flac", ".wav", ".aac"}
 _PHOTO_EXTS: Final[set[str]] = {".jpg", ".jpeg", ".png", ".webp"}
 _VIDEO_EXTS: Final[set[str]] = {".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi"}
@@ -2533,39 +2689,87 @@ AUDIO_LABELS: Final[dict[str, str]] = {
 }
 
 
-def extract_all_urls(msg: Any, *, limit: int = 4) -> list[str]:
-    """Extract up to 'limit' deduplicated URLs from Telegram entities or plain text/caption."""
+def _slice_utf16(text: str, offset: int, length: int) -> str:
+    """Slice Python str using Telegram Bot API UTF-16 code-unit offsets (prevents emoji offset corruption)."""
+    if not text or length <= 0 or offset < 0:
+        return ""
+    raw16 = text.encode("utf-16-le")
+    start = offset * 2
+    end = (offset + length) * 2
+    if start >= len(raw16):
+        return ""
+    return raw16[start:end].decode("utf-16-le", errors="ignore")
+
+
+def extract_all_urls(msg: Any, *, limit: int = 6) -> list[str]:
+    """Extract up to 'limit' deduplicated URLs from entities (UTF-16 accurate), text, caption, link preview, and inline URL buttons."""
     if msg is None or limit <= 0:
         return []
-    text = getattr(msg, "text", None) or getattr(msg, "caption", None) or ""
-    entities = getattr(msg, "entities", None) or getattr(msg, "caption_entities", None) or ()
     found: list[str] = []
     seen: set[str] = set()
 
     def _push(raw_url: str) -> None:
-        cleaned = raw_url.strip().rstrip(".,);!؟،")
-        if not cleaned:
+        cleaned = (raw_url or "").strip().strip("<>").rstrip(".,);!؟،'\\"]")
+        if not cleaned or " " in cleaned:
             return
         full = cleaned if cleaned.lower().startswith(("http://", "https://")) else f"https://{cleaned}"
+        parsed = urlparse(full)
+        if not parsed.hostname or "." not in parsed.hostname:
+            return
         if full not in seen:
             seen.add(full)
             found.append(full)
 
-    for ent in entities:
-        ent_type = getattr(ent, "type", None)
-        if ent_type in {MessageEntityType.TEXT_LINK, "text_link"} and getattr(ent, "url", None):
-            _push(str(ent.url))
-        elif ent_type in {MessageEntityType.URL, "url"}:
-            offset = int(getattr(ent, "offset", 0))
-            length = int(getattr(ent, "length", 0))
-            _push(text[offset : offset + length])
+    sources: list[tuple[str, Any]] = [
+        (getattr(msg, "text", None) or "", getattr(msg, "entities", None) or ()),
+        (getattr(msg, "caption", None) or "", getattr(msg, "caption_entities", None) or ()),
+    ]
+
+    for text, entities in sources:
+        for ent in entities:
+            ent_type = getattr(ent, "type", None)
+            if ent_type in {MessageEntityType.TEXT_LINK, "text_link"} and getattr(ent, "url", None):
+                _push(str(ent.url))
+            elif ent_type in {MessageEntityType.URL, "url"} and text:
+                offset = int(getattr(ent, "offset", 0))
+                length = int(getattr(ent, "length", 0))
+                _push(_slice_utf16(text, offset, length))
+            if len(found) >= limit:
+                return found[:limit]
+
+        if text:
+            for m in URL_REGEX.finditer(text):
+                _push(m.group(0))
+                if len(found) >= limit:
+                    return found[:limit]
+            for m in BARE_MEDIA_URL_REGEX.finditer(text):
+                _push(m.group(0))
+                if len(found) >= limit:
+                    return found[:limit]
+            for m in BARE_DIRECT_FILE_REGEX.finditer(text):
+                _push(m.group(0))
+                if len(found) >= limit:
+                    return found[:limit]
+
+    # Telegram Bot API 7+ link_preview_options
+    lpo = getattr(msg, "link_preview_options", None)
+    if lpo and getattr(lpo, "url", None):
+        _push(str(lpo.url))
         if len(found) >= limit:
             return found[:limit]
 
-    for m in URL_REGEX.finditer(text):
-        _push(m.group(0))
-        if len(found) >= limit:
-            break
+    # Forwarded channel posts with inline URL buttons (e.g. "🎬 مشاهده / دانلود ویدئو")
+    markup = getattr(msg, "reply_markup", None)
+    inline_kb = getattr(markup, "inline_keyboard", None) if markup else None
+    if inline_kb:
+        for row in inline_kb:
+            for btn in row:
+                btn_url = getattr(btn, "url", None)
+                if btn_url:
+                    _push(str(btn_url))
+                    if len(found) >= limit:
+                        return found[:limit]
+
     return found[:limit]
 
 
@@ -2589,6 +2793,7 @@ class StardownBot:
     _PENDING_TTL: float = 1800.0
     _PENDING_MAX: int = 1000
     _MEMBER_CACHE_TTL: float = 120.0
+    _GROUP_DEDUP_TTL: float = 900.0
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -2596,8 +2801,10 @@ class StardownBot:
         self.widgets = WidgetMessenger()
         self.pending: dict[str, PendingRequest] = {}
         self._member_cache: dict[tuple[str, int], float] = {}
+        self._seen_group_downloads: dict[tuple[int, int, str], float] = {}
         self.total_downloads = 0
         self.bot_username = ""
+        self.can_read_all_group_messages: bool | None = None
         self._cleanup_task: asyncio.Task[None] | None = None
         self._local_api_active = False
         self._local_api_base = ""
@@ -2660,6 +2867,10 @@ class StardownBot:
         for k in expired_mem:
             self._member_cache.pop(k, None)
 
+        expired_grp = [k for k, exp in self._seen_group_downloads.items() if exp <= now]
+        for k in expired_grp:
+            self._seen_group_downloads.pop(k, None)
+
         self.extractor.purge_expired_cache()
         self.widgets.prune_state()
 
@@ -2672,13 +2883,20 @@ class StardownBot:
         return user_id in self.settings.admin_ids or user_id in self.settings.allowed_ids
 
     async def _get_bot_mention(self, bot) -> str:
-        if not self.bot_username:
+        if not self.bot_username or self.can_read_all_group_messages is None:
             try:
                 me = await bot.get_me()
                 self.bot_username = me.username or ""
+                self.can_read_all_group_messages = bool(getattr(me, "can_read_all_group_messages", False))
             except TelegramError:
                 pass
         return f"@{self.bot_username}" if self.bot_username else "استارداون"
+
+    def _group_invite_url(self) -> str:
+        if not self.bot_username:
+            return ""
+        # Request post_messages+delete_messages admin rights on group add so Telegram delivers ALL group links automatically (bypassing Privacy Mode!)
+        return f"https://t.me/{self.bot_username}?startgroup=true&admin=post_messages+delete_messages"
 
     def _limit_label(self) -> str:
         if self.settings.max_file_size_mb >= 1024:
@@ -2795,6 +3013,11 @@ class StardownBot:
         try:
             me = await app.bot.get_me()
             self.bot_username = me.username or ""
+            self.can_read_all_group_messages = bool(getattr(me, "can_read_all_group_messages", False))
+            if not self.can_read_all_group_messages:
+                logger.info(
+                    "Note: BotFather Group Privacy is currently ON. Make the bot an Admin in groups (or disable Group Privacy in @BotFather) so normal group links auto-download without /dl."
+                )
 
             # Default menu for regular users: ZERO admin commands exposed
             user_commands = [
@@ -2868,7 +3091,7 @@ class StardownBot:
                 [
                     InlineKeyboardButton(
                         "➕ افزودن به گروه (دانلود خودکار)",
-                        url=f"https://t.me/{self.bot_username}?startgroup=true",
+                        url=self._group_invite_url(),
                     )
                 ]
             )
@@ -2953,21 +3176,101 @@ class StardownBot:
             is_private=update.effective_chat.type == ChatType.PRIVATE,
         )
 
+    async def handle_my_chat_member(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Auto-detect when bot is added to a group and guide instant zero-command auto-download if Privacy Mode blocks normal messages."""
+        cmu = getattr(update, "my_chat_member", None)
+        chat = update.effective_chat
+        if not cmu or not chat or chat.type not in {ChatType.GROUP, ChatType.SUPERGROUP}:
+            return
+        old_status = getattr(getattr(cmu, "old_chat_member", None), "status", "")
+        new_status = getattr(getattr(cmu, "new_chat_member", None), "status", "")
+        if new_status not in {"member", "administrator"} or old_status == new_status:
+            return
+
+        await self._get_bot_mention(context.bot)
+        if new_status == "administrator" or self.can_read_all_group_messages:
+            if old_status in {"left", "kicked", ""} or (old_status == "member" and new_status == "administrator"):
+                with suppress(TelegramError):
+                    await context.bot.send_message(
+                        chat_id=chat.id,
+                        text=(
+                            "✅ <b>دانلود خودکار اِستارداون در گروه فعال شد!</b>\\n\\n"
+                            "از این لحظه هر لینک ویدئو یا رسانه‌ای از <b>هر سایت یا پلتفرمی</b> در گروه ارسال شود، "
+                            "بدون نیاز به دستور <code>/dl</code> به‌صورت خودکار با بهترین کیفیت دانلود و ارسال خواهد شد."
+                        ),
+                        parse_mode=ParseMode.HTML,
+                    )
+            return
+
+        # Bot was added as regular member while BotFather Group Privacy is ON -> Telegram won't send normal group messages!
+        kb = (
+            InlineKeyboardMarkup(
+                [[InlineKeyboardButton("🛡 ادمین کردن بات (فعال‌سازی دانلود خودکار)", url=self._group_invite_url())]]
+            )
+            if self.bot_username
+            else None
+        )
+        with suppress(TelegramError):
+            await context.bot.send_message(
+                chat_id=chat.id,
+                text=(
+                    "⚠️ <b>یک قدم تا فعال‌سازی دانلود خودکار بدون دستور <code>/dl</code>:</b>\\n\\n"
+                    "در حال حاضر به دلیل محدودیت حریم خصوصی تلگرام برای بات‌های غیر ادمین، پیام‌های عادی گروه برای بات ارسال نمی‌شود.\\n\\n"
+                    "🔹 <b>راه‌حل فوری:</b> کافیست بات را در گروه <b>ادمین (Admin)</b> کنید (یا در <code>@BotFather</code> گزینه <code>Bot Settings → Group Privacy → Turn off</code> را بزنید) "
+                    "تا هر لینک ویدئویی از هر سایتی بدون نیاز به <code>/dl</code> خودکار دانلود شود!"
+                ),
+                parse_mode=ParseMode.HTML,
+                reply_markup=kb,
+            )
+
     async def cmd_group(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not update.effective_message or not update.effective_user:
             return
+        chat = update.effective_chat
+        is_group = bool(chat and chat.type in {ChatType.GROUP, ChatType.SUPERGROUP})
         if not self._is_admin(update.effective_user.id):
-            return
-        arg = context.args[0].lower() if context.args else ""
-        if arg in {"on", "enable", "true", "فعال", "روشن"}:
-            self.settings.group_auto_download = True
-            self._save_state()
-        elif arg in {"off", "disable", "false", "غیرفعال", "خاموش"}:
-            self.settings.group_auto_download = False
-            self._save_state()
+            if not is_group:
+                return
+            # Allow group admins to check /group status inside their group
+            try:
+                cm = await context.bot.get_chat_member(chat.id, update.effective_user.id)  # type: ignore[union-attr]
+                if cm.status not in {"administrator", "creator"}:
+                    return
+            except TelegramError:
+                return
+        else:
+            arg = context.args[0].lower() if context.args else ""
+            if arg in {"on", "enable", "true", "فعال", "روشن"}:
+                self.settings.group_auto_download = True
+                self._save_state()
+            elif arg in {"off", "disable", "false", "غیرفعال", "خاموش"}:
+                self.settings.group_auto_download = False
+                self._save_state()
+
+        await self._get_bot_mention(context.bot)
         state = "فعال ✅" if self.settings.group_auto_download else "غیرفعال ⏸"
+        privacy_note = ""
+        if is_group and chat is not None:
+            try:
+                me = await context.bot.get_me()
+                bot_cm = await context.bot.get_chat_member(chat.id, me.id)
+                if bot_cm.status != "administrator" and not self.can_read_all_group_messages:
+                    privacy_note = (
+                        "\\n\\n⚠️ <b>توجه:</b> بات هنوز در این گروه <b>ادمین نیست</b> و Group Privacy روشن است؛ "
+                        "تلگرام لینک‌های عادی را بدون ادمین بودن بات ارسال نمی‌کند. بات را در گروه <b>Admin</b> کنید تا بدون <code>/dl</code> خودکار دانلود کند."
+                    )
+                else:
+                    privacy_note = "\\n✅ دسترسی خواندن تمام لینک‌های گروه برقرار است (بدون نیاز به <code>/dl</code>)."
+            except TelegramError:
+                pass
+        elif not self.can_read_all_group_messages:
+            privacy_note = (
+                "\\n💡 نکته: برای دریافت خودکار لینک‌ها بدون <code>/dl</code>، بات را در گروه <b>ادمین</b> کنید "
+                "(یا در <code>@BotFather</code> گزینه <code>Group Privacy</code> را <code>Turn off</code> کنید)."
+            )
+
         await update.effective_message.reply_text(
-            f"دانلود خودکار لینک‌ها در گروه‌ها: <b>{state}</b>",
+            f"دانلود خودکار لینک‌ها در گروه‌ها: <b>{state}</b>{privacy_note}",
             parse_mode=ParseMode.HTML,
         )
 
@@ -3091,35 +3394,59 @@ class StardownBot:
             return
 
         is_group = chat.type in {ChatType.GROUP, ChatType.SUPERGROUP}
-        urls = extract_all_urls(msg, limit=2 if is_group else 4)
+        urls = extract_all_urls(msg, limit=6 if is_group else 4)
         url = urls[0] if urls else None
 
         if is_group:
-            if not url or not self.settings.group_auto_download:
+            if not urls or not self.settings.group_auto_download:
                 return
             user_id = user.id if user else 0
-            if self.settings.access_policy == "whitelist" and user_id and not self._is_authorized(user_id):
+            is_anon_or_channel = getattr(msg, "sender_chat", None) is not None or user_id in _ANON_GROUP_SYSTEM_IDS
+            if (
+                self.settings.access_policy == "whitelist"
+                and not is_anon_or_channel
+                and user_id
+                and not self._is_authorized(user_id)
+            ):
                 return
 
-            thread_id = msg.message_thread_id if getattr(msg, "is_topic_message", False) else None
-            for grp_url in urls:
-                logger.info("Group link detected in chat=%s url=%s", chat.id, grp_url)
-                title_hint = "در حال دریافت بهترین کیفیت..."
-                if not is_likely_media_url(grp_url):
-                    # Silently verify unknown web URLs before posting in a group so casual links never spam
-                    try:
-                        info = await self.extractor.probe(grp_url)
-                        title_hint = info.title
-                    except Exception as exc:
-                        if is_unsupported_media_error(exc):
-                            continue
-                        logger.debug("Silent group probe skipped for %s: %s", grp_url, exc)
-                        continue
+            # Filter out plain t.me/@channel signature links & prioritize known media domains first
+            candidate_urls = [u for u in urls if not is_non_media_telegram_link(u)]
+            if not candidate_urls:
+                return
+            candidate_urls.sort(key=lambda u: 0 if is_likely_media_url(u) else 1)
 
+            thread_id = msg.message_thread_id if getattr(msg, "is_topic_message", False) else None
+            now_mono = time.monotonic()
+            for grp_url in candidate_urls[:4]:
+                norm_cand = normalize_media_url(grp_url)
+                dedup_key = (chat.id, msg.message_id, norm_cand)
+                if self._seen_group_downloads.get(dedup_key, 0.0) > now_mono:
+                    continue
+
+                target_url = norm_cand
+                title_hint = "در حال دریافت بهترین کیفیت..."
+                if not is_likely_media_url(target_url):
+                    # Step 1: Fast <2.5s redirect & HTTP Content-Type sniffer (catches shortlinks & direct video streams from ANY server)
+                    is_direct_media, resolved_url = await self.extractor.sniff_direct_media_url(target_url)
+                    target_url = resolved_url
+                    if not is_direct_media and not is_likely_media_url(target_url):
+                        # Step 2: Universal extractor & HTML5/<video>/og:video/HLS scanner across 1800+ sites & arbitrary web pages
+                        try:
+                            info = await self.extractor.probe(target_url)
+                            title_hint = info.title
+                        except Exception as exc:
+                            if is_unsupported_media_error(exc):
+                                continue
+                            logger.debug("Silent group probe skipped for %s: %s", target_url, exc)
+                            continue
+
+                self._seen_group_downloads[dedup_key] = time.monotonic() + self._GROUP_DEDUP_TTL
+                logger.info("Group auto-download triggered in chat=%s url=%s", chat.id, target_url)
                 await self._execute_download(
                     bot=context.bot,
                     chat_id=chat.id,
-                    url=grp_url,
+                    url=target_url,
                     preset="best",
                     title_hint=title_hint,
                     is_private=False,
@@ -3904,12 +4231,15 @@ class StardownBot:
         app.add_handler(CommandHandler(["revoke", "disallow"], self.cmd_revoke))
         app.add_handler(CommandHandler("update_core", self.cmd_update_core))
         app.add_handler(CommandHandler("update_ytdlp", self.cmd_update_core))
-        app.add_handler(
-            MessageHandler(
-                filters.UpdateType.MESSAGE & (filters.TEXT | filters.CAPTION) & ~filters.COMMAND,
-                self.handle_message,
-            )
+        chat_member_cls = getattr(tg_ext, "ChatMemberHandler", None)
+        if chat_member_cls is not None:
+            app.add_handler(chat_member_cls(self.handle_my_chat_member, chat_member_cls.MY_CHAT_MEMBER))
+        msg_filter = (
+            (filters.UpdateType.MESSAGE | filters.UpdateType.EDITED_MESSAGE) & ~filters.COMMAND
+            if hasattr(filters, "UpdateType")
+            else filters.ALL
         )
+        app.add_handler(MessageHandler(msg_filter, self.handle_message))
         app.add_handler(CallbackQueryHandler(self.handle_callback))
         return app
 
@@ -3931,7 +4261,11 @@ def main() -> None:
         settings.max_file_size_mb,
         settings.group_auto_download,
     )
-    app.run_polling(drop_pending_updates=True, bootstrap_retries=-1)
+    app.run_polling(
+        drop_pending_updates=True,
+        bootstrap_retries=-1,
+        allowed_updates=getattr(Update, "ALL_TYPES", None),
+    )
 
 
 if __name__ == "__main__":
