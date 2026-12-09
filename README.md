@@ -1,47 +1,182 @@
-# Stardown — بات دانلودر همه‌کاره تلگرام (مبتنی بر yt-dlp)
+<div align="center">
 
-**Stardown** یک بات تلگرام سریع و متن‌باز مبتنی بر مخزن رسمی [yt-dlp/yt-dlp](https://github.com/yt-dlp/yt-dlp) است که امکان دانلود ویدئو و صوت از بیش از ۱۰۰۰ سایت (یوتیوب، اینستاگرام، تیک‌تاک، ایکس/توییتر، آپارات، ساندکلود، ردیت، پینترست و لینک‌های مستقیم) را با انتخاب کیفیت و نوار پیشرفت زنده فراهم می‌کند.
+# Stardown
+
+**بات تلگرام دانلودر همه‌کاره مبتنی بر [yt-dlp](https://github.com/yt-dlp/yt-dlp) با نصب تک‌دستوره، سرویس systemd و ابزار CLI حرفه‌ای**
+
+*Universal Telegram Media Downloader Bot powered by `yt-dlp` with one-command Linux installer & full CLI manager.*
+
+[![Engine: yt-dlp](https://img.shields.io/badge/Engine-yt--dlp-0284c7?style=flat-square)](https://github.com/yt-dlp/yt-dlp)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square)](https://www.python.org/)
+[![Telegram Bot API](https://img.shields.io/badge/Telegram-Bot%20API%20%7C%202GB%20Local-26A5E4?style=flat-square)](https://core.telegram.org/bots/api)
+[![Linux & Docker](https://img.shields.io/badge/Deploy-Linux%20systemd%20%7C%20Docker-0f172a?style=flat-square)](#-نصب-تکدستوره-از-گیتهاب-لینوکس)
+
+</div>
+
+---
+
+## قابلیت‌های کلیدی (Features)
+
+| قابلیت | توضیحات فنی |
+| :--- | :--- |
+| **پشتیبانی از ۱۰۰۰+ سایت** | دانلود از یوتیوب (4K/Shorts)، اینستاگرام (ریلز/پست/استوری)، تیک‌تاک (بدون واترمارک)، ایکس/توییتر، آپارات، ساندکلود، ردیت، پینترست، ویمیو، فیسبوک، توییچ و لینک‌های مستقیم/HLS |
+| **انتخاب کیفیت تعاملی** | نمایش کیبورد شیشه‌ای در تلگرام برای انتخاب `Auto`، `1080p`، `720p`، `480p` یا استخراج مستقیم صوت (`MP3 320k` / `M4A` / `Opus`) با ادغام خودکار صدا و تصویر توسط `FFmpeg` |
+| **نوار پیشرفت زنده** | نمایش درصد پیشرفت، سرعت لحظه‌ای و زمان باقی‌مانده دانلود به‌صورت کنترل‌شده (بدون محدودیت Rate-Limit تلگرام) |
+| **حالت استاندارد و ۲ گیگابایتی** | پشتیبانی از API استاندارد تلگرام (تا ۵۰ مگابایت) و حالت `Local Bot API` (تا ۲ گیگابایت) |
+| **نصاب تک‌دستوره هوشمند** | نصب خودکار `python3`، `venv`، `ffmpeg`، `git`، آخرین نسخه `yt-dlp`، دریافت و اعتبارسنجی آنلاین توکن تلگرام و راه‌اندازی سرویس دائمی `systemd` |
+| **ابزار خط فرمان `stardown`** | منوی تعاملی، عیب‌یابی ۸ موردی (`doctor`)، تست زنده لینک (`test`)، مدیریت پروکسی و کوکی، پشتیبان‌گیری و بروزرسانی تک‌دستوره |
+| **پروکسی، کوکی و کنترل دسترسی** | پشتیبانی کامل از پروکسی `HTTP/SOCKS5`، فایل `cookies.txt`، عضویت اجباری کانال، لیست مجاز کاربران (Whitelist) و آپدیت روزانه `yt-dlp` |
+
+---
 
 ## نصب تک‌دستوره از گیت‌هاب (لینوکس)
+
+روی هر سرور لینوکس (**Ubuntu / Debian / CentOS / Rocky / Fedora / Arch / Alpine**) کافیست یکی از دستورات زیر را اجرا کنید:
+
+**با `curl` (پیشنهادی):**
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/arimakomi/Stardown/main/install.sh)
 ```
 
-نصاب تعاملی به‌صورت خودکار تمام موارد زیر را بررسی، دریافت و پیکربندی می‌کند:
-1. نصب پیش‌نیازهای سیستم (`python3`، `ffmpeg`، `git`، `curl`)
-2. دریافت آخرین نسخه سورس **Stardown** از گیت‌هاب (https://github.com/arimakomi/Stardown) و نصب آخرین نسخه **yt-dlp**
-3. دریافت و اعتبارسنجی پیش‌نیازهای تلگرام (`BOT_TOKEN` از `@BotFather`، آیدی ادمین، کانال عضویت اجباری، پروکسی و حالت 50MB)
-4. ساخت سرویس دائمی `systemd` (`stardown.service`) و ابزار خط فرمان `stardown`
-
-## انتشار سریع مخزن روی گیت‌هاب خودتان
-
-اگر هنوز فایل‌ها را روی گیت‌هاب قرار نداده‌اید، اسکریپت `publish-github.sh` را اجرا کنید تا مخزن را بسازد و پوش کند:
+**با `wget`:**
 
 ```bash
-chmod +x publish-github.sh
-./publish-github.sh
+bash <(wget -qO- https://raw.githubusercontent.com/arimakomi/Stardown/main/install.sh)
 ```
 
-## دستورات مدیریتی روی سرور
+### نصاب دقیقاً چه کارهایی انجام می‌دهد؟
+
+1. بررسی دسترسی `root/sudo` و نصب خودکار پیش‌نیازهای سیستم (`python3`، `python3-venv`، `ffmpeg`، `git`، `curl`، `jq`).
+2. کلون مخزن **arimakomi/Stardown** (شاخه `main`) در مسیر `/opt/stardown` با پشتیبانی از مخازن Public و Private.
+3. ساخت محیط ایزوله پایتون (`.venv`) و نصب مستقیم آخرین نسخه **yt-dlp** از `https://github.com/yt-dlp/yt-dlp.git`.
+4. دریافت تعاملی پیش‌نیازهای تلگرام (پروکسی اختیاری، `BOT_TOKEN` با تست زنده `getMe`، آیدی عددی ادمین‌ها، کانال عضویت اجباری و حالت 50MB) و ذخیره امن در `/opt/stardown/.env` با سطح دسترسی `chmod 600`.
+5. ساخت و فعال‌سازی سرویس دائمی `stardown.service`، تنظیم Cron روزانه آپدیت `yt-dlp` و نصب ابزار CLI در `/usr/local/bin/stardown`.
+
+---
+
+## پیش‌نیازهای تلگرام و گیت‌هاب (Prerequisites)
+
+پیش از اجرای دستور نصب، موارد زیر را آماده داشته باشید:
+
+1. **توکن بات تلگرام (`BOT_TOKEN`)**: به [@BotFather](https://t.me/BotFather) پیام دهید، دستور `/newbot` را بزنید، نام **Stardown** را انتخاب کرده و توکن دریافتی را ذخیره کنید.
+2. **آیدی عددی ادمین (`ADMIN_IDS`)**: به [@userinfobot](https://t.me/userinfobot) پیام دهید تا آیدی عددی خود را برای دسترسی به دستورات مدیریتی دریافت کنید.
+3. **اختیاری — حالت فایل تا ۲ گیگابایت**: برای ارسال فایل‌های حجیم‌تر از ۵۰ مگابایت، `API_ID` و `API_HASH` خود را از [my.telegram.org](https://my.telegram.org) بگیرید و از بخش Docker زیر استفاده کنید.
+4. **اختیاری — کوکی مرورگر (`cookies.txt`)**: برای دانلود استوری اینستاگرام یا رفع محدودیت «Sign in to confirm you're not a bot» در یوتیوب، کوکی‌ها را با فرمت Netscape خروجی گرفته و با `stardown cookies import` وارد کنید.
+
+---
+
+## مرجع کامل ابزار خط فرمان (Stardown CLI)
+
+پس از نصب، با اجرای دستور `stardown` بدون آرگومان **منوی تعاملی مدیریت سرور** باز می‌شود. همچنین تمام دستورات زیر به‌صورت مستقیم قابل اجرا هستند:
+
+| دستور CLI | عملکرد |
+| :--- | :--- |
+| `stardown` یا `stardown menu` | باز کردن منوی تعاملی مدیریت بات روی ترمینال |
+| `stardown doctor` | بررسی سلامت ۸ بخش: سرویس، پایتون، `yt-dlp`، `FFmpeg`، امنیت `.env`، کوکی‌ها، فضای دیسک و تست زنده API تلگرام |
+| `stardown test <URL>` | تست استخراج و بررسی لینک با موتور `yt-dlp` و پروکسی/کوکی فعلی سرور |
+| `stardown status` | نمایش وضعیت سرویس `stardown.service` و مصرف حافظه |
+| `stardown logs [N\|errors]` | مشاهده زنده لاگ‌ها (یا فقط خطاها با `stardown logs errors`) |
+| `stardown start \| stop \| restart` | شروع، توقف یا راه‌اندازی مجدد سرویس بات |
+| `stardown set-token` | تغییر توکن بات تلگرام، اعتبارسنجی آنلاین با `getMe` و ری‌استارت خودکار |
+| `stardown proxy [url\|off\|show]` | تنظیم سریع پروکسی (مثلاً `stardown proxy socks5://127.0.0.1:1080`) یا غیرفعال‌سازی آن |
+| `stardown cookies [status\|import <file>\|edit\|clear]` | مدیریت و واردسازی امن فایل `cookies.txt` |
+| `stardown update [all\|bot\|ytdlp]` | بروزرسانی سورس Stardown از گیت‌هاب، ابزار CLI و آخرین نسخه `yt-dlp` |
+| `stardown backup [dir]` | تهیه نسخه پشتیبان فشرده (`chmod 600`) از `.env` و `cookies.txt` |
+| `stardown clean` | پاک‌سازی فایل‌های موقت دانلود و آزادسازی فضای دیسک |
+| `stardown config` | ویرایش مستقیم فایل `.env` و ری‌استارت خودکار |
+| `stardown version` | نمایش نسخه Stardown، پایتون، `yt-dlp` و `FFmpeg` |
+| `stardown uninstall [--yes]` | حذف کامل سرویس، Cron، ابزار CLI و پوشه `/opt/stardown` |
+
+---
+
+## دستورات داخل بات تلگرام
+
+| دستور | دسترسی | توضیح |
+| :--- | :--- | :--- |
+| `/start` | همه کاربران | پیام خوش‌آمدگویی و نمایش سقف حجم فایل |
+| `/help` | همه کاربران | راهنمای ارسال لینک و انتخاب کیفیت |
+| `/stats` | فقط ادمین | نمایش تعداد دانلودها، حالت API، همزمانی و وضعیت پروکسی |
+| `/update_ytdlp` | فقط ادمین | بروزرسانی فوری `yt-dlp` از مخزن گیت‌هاب بدون نیاز به SSH |
+| `/allow <user_id>` | فقط ادمین | افزودن کاربر جدید به لیست مجاز (در حالت `whitelist`) |
+
+---
+
+## اجرا با Docker و پشتیبانی ۲ گیگابایتی (Local Bot API)
 
 ```bash
-stardown status     # مشاهده وضعیت اجرای بات
-stardown logs       # نمایش زنده لاگ‌ها
-stardown restart    # راه‌اندازی مجدد بات
-stardown update     # بروزرسانی سورس و آخرین نسخه yt-dlp
-stardown config     # ویرایش فایل .env
-stardown cookies    # قرار دادن cookies.txt برای اینستاگرام و یوتیوب
-stardown uninstall  # حذف کامل بات و سرویس
-```
-
-## اجرای داکری (اختیاری)
-
-```bash
+git clone https://github.com/arimakomi/Stardown.git
+cd Stardown
 cp .env.example .env
+nano .env
 docker compose up -d --build
 ```
 
+برای فعال‌سازی ارسال فایل تا **۲ گیگابایت**، در فایل `.env` مقدار `BOT_API_MODE=local_api`، `TELEGRAM_API_ID` و `TELEGRAM_API_HASH` را تنظیم کرده و سرویس `telegram-bot-api` را اجرا کنید.
+
 ---
-Repository: https://github.com/arimakomi/Stardown
-Engine: https://github.com/yt-dlp/yt-dlp
+
+## مرجع متغیرهای محیطی (`.env`)
+
+| متغیر | مقدار پیش‌فرض | توضیح |
+| :--- | :--- | :--- |
+| `BOT_TOKEN` | *(الزامی)* | توکن دریافتی از `@BotFather` |
+| `ADMIN_IDS` | *(اختیاری)* | آیدی عددی ادمین‌ها جداشده با کاما (`123456,789012`) |
+| `ACCESS_POLICY` | `public` | `public` (همه کاربران) یا `whitelist` (فقط ادمین و کاربران مجاز) |
+| `FORCE_JOIN_CHANNEL` | *(خالی)* | آیدی کانال عضویت اجباری (مثلاً `@mychannel`) |
+| `BOT_API_MODE` | `standard` | `standard` (۵۰ مگابایت) یا `local_api` (۲ گیگابایت) |
+| `LOCAL_BOT_API_URL` | *(خالی)* | آدرس سرور Local Bot API (مثلاً `http://127.0.0.1:8081/bot`) |
+| `MAX_FILE_SIZE_MB` | `50` | سقف حجم مجاز هر فایل دانلودی به مگابایت |
+| `DEFAULT_QUALITY` | `1080` | کیفیت پیش‌فرض (`best` / `1080` / `720` / `480`) |
+| `AUDIO_FORMAT` | `mp3` | فرمت استخراج صوت (`mp3` / `m4a` / `opus`) |
+| `MAX_CONCURRENT_DOWNLOADS` | `3` | حداکثر تعداد دانلود همزمان برای جلوگیری از فشار روی رم/CPU |
+| `PROXY_URL` | *(خالی)* | پروکسی HTTP/SOCKS5 برای دانلود و اتصال به تلگرام |
+| `COOKIES_FILE` | `data/cookies.txt` | مسیر فایل کوکی برای پلتفرم‌های نیازمند احراز هویت |
+
+---
+
+## ساختار فایل‌های پروژه
+
+```text
+Stardown/
+├── install.sh           # نصاب تک‌دستوره تعاملی لینوکس
+├── stardown-cli.sh      # ابزار CLI مدیریت سرور (/usr/local/bin/stardown)
+├── publish-github.sh    # اسکریپت ساخت و انتشار خودکار مخزن روی گیت‌هاب
+├── bot.py               # هسته بات تلگرام، کیبورد انتخاب کیفیت و پنل ادمین
+├── downloader.py        # موتور دانلود ناهمگام مبتنی بر yt-dlp و FFmpeg
+├── config.py            # بارگذاری و اعتبارسنجی تنظیمات از .env
+├── requirements.txt     # وابستگی‌های پایتون (python-telegram-bot + yt-dlp)
+├── Dockerfile           # ایمیج Docker با Python 3.12 و FFmpeg
+├── docker-compose.yml   # پیکربندی اجرای داکری (پشتیبانی از Local Bot API)
+└── .env.example         # الگوی متغیرهای محیطی
+```
+
+---
+
+## عیب‌یابی سریع (Troubleshooting)
+
+- **خطای اتصال به تلگرام یا Timeout روی سرورهای محدود**:
+  پروکسی خود را با یک دستور تنظیم کرده و سلامت اتصال را چک کنید:
+  ```bash
+  stardown proxy socks5://127.0.0.1:1080
+  stardown doctor
+  ```
+- **خطای یوتیوب (`Sign in to confirm you're not a bot`) یا استوری اینستاگرام**:
+  ابتدا `yt-dlp` را آپدیت کنید و فایل `cookies.txt` مرورگر را وارد نمایید:
+  ```bash
+  stardown update ytdlp
+  stardown cookies import ~/cookies.txt
+  stardown test "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+  ```
+- **بررسی سریع خطاهای اخیر بات**:
+  ```bash
+  stardown logs errors
+  ```
+
+---
+
+<div align="center">
+
+Repository: [https://github.com/arimakomi/Stardown](https://github.com/arimakomi/Stardown) · Powered by [yt-dlp/yt-dlp](https://github.com/yt-dlp/yt-dlp)
+
+</div>

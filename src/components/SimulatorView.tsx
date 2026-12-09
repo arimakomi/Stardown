@@ -149,34 +149,53 @@ export function SimulatorView({ config }: SimulatorViewProps) {
     setCliLines([]);
   };
 
-  const handleRunCliCommand = (cmd: 'status' | 'update' | 'logs' | 'restart') => {
+  const handleRunCliCommand = (
+    cmd: 'doctor' | 'status' | 'test' | 'update' | 'proxy' | 'backup' | 'logs'
+  ) => {
     setStepIndex(steps.length);
     setAutoRunning(false);
     const maxMb = getMaxFileSizeMb(config.botApiMode);
 
     const outputs: Record<typeof cmd, TerminalLine[]> = {
+      doctor: [
+        { kind: 'cmd', text: '$ stardown doctor' },
+        { kind: 'info', text: '=== Stardown Health Diagnostics (doctor) ===' },
+        { kind: 'ok', text: '[OK] Service stardown.service is active (running).' },
+        { kind: 'ok', text: '[OK] Python 3.12.3 | yt-dlp 2026.12.01 | FFmpeg 6.1.1' },
+        { kind: 'ok', text: '[OK] .env permissions secure (600) | Free disk: 38G' },
+        { kind: 'ok', text: '[OK] Telegram API getMe reachable (@stardown_bot) — 0 errors.' },
+      ],
       status: [
         { kind: 'cmd', text: '$ stardown status' },
         { kind: 'ok', text: '● stardown.service - Stardown Telegram yt-dlp Downloader Bot' },
         { kind: 'output', text: `   Active: active (running) | API Mode: ${config.botApiMode} (${maxMb} MB)` },
         { kind: 'output', text: '   Memory: 46.2M | Python: /opt/stardown/.venv/bin/python' },
       ],
+      test: [
+        { kind: 'cmd', text: '$ stardown test https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
+        { kind: 'info', text: '[stardown] Testing link with yt-dlp & active proxy/cookies...' },
+        { kind: 'output', text: 'Extractor: Youtube | Title: Sample HD Video | Duration: 03:33' },
+        { kind: 'ok', text: '[OK] Link extraction verified cleanly.' },
+      ],
       update: [
-        { kind: 'cmd', text: '$ stardown update' },
-        { kind: 'info', text: 'Updating Stardown repository and yt-dlp from GitHub...' },
-        { kind: 'output', text: '  git pull --ff-only -> Already up to date.' },
-        { kind: 'output', text: '  pip install --upgrade git+https://github.com/yt-dlp/yt-dlp.git' },
-        { kind: 'ok', text: '[OK] yt-dlp updated and stardown.service restarted.' },
+        { kind: 'cmd', text: '$ stardown update all' },
+        { kind: 'info', text: 'Pulling latest Stardown & upgrading yt-dlp from GitHub...' },
+        { kind: 'output', text: '  Refreshed /usr/local/bin/stardown from stardown-cli.sh' },
+        { kind: 'ok', text: '[OK] yt-dlp updated & stardown.service restarted.' },
+      ],
+      proxy: [
+        { kind: 'cmd', text: '$ stardown proxy socks5://127.0.0.1:1080' },
+        { kind: 'ok', text: '[OK] PROXY_URL updated in /opt/stardown/.env (chmod 600).' },
+        { kind: 'ok', text: '[OK] stardown.service restarted with active proxy.' },
+      ],
+      backup: [
+        { kind: 'cmd', text: '$ stardown backup' },
+        { kind: 'ok', text: '[OK] Created secure backup (chmod 600): /root/stardown-backups/stardown-backup.tar.gz' },
       ],
       logs: [
-        { kind: 'cmd', text: '$ stardown logs' },
+        { kind: 'cmd', text: '$ stardown logs errors' },
         { kind: 'output', text: '10:14:02 | INFO | stardown | Stardown bot is running (polling)' },
-        { kind: 'output', text: '10:15:19 | INFO | stardown | Probed YouTube URL -> 4 formats offered' },
         { kind: 'output', text: '10:15:28 | INFO | stardown | Sent 1080p MP4 (21.6 MB) and cleaned temp dir' },
-      ],
-      restart: [
-        { kind: 'cmd', text: '$ stardown restart' },
-        { kind: 'ok', text: 'Stardown restarted cleanly.' },
       ],
     };
 
@@ -375,16 +394,18 @@ export function SimulatorView({ config }: SimulatorViewProps) {
               <span>تست دستورات CLI پس از نصب:</span>
             </span>
             <div className="flex flex-wrap items-center gap-1.5" dir="ltr">
-              {(['status', 'update', 'logs', 'restart'] as const).map((cmd) => (
-                <button
-                  key={cmd}
-                  type="button"
-                  onClick={() => handleRunCliCommand(cmd)}
-                  className="rounded-md border border-slate-200 bg-white px-2.5 py-1 font-mono text-[11px] font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap cursor-pointer"
-                >
-                  stardown {cmd}
-                </button>
-              ))}
+              {(['doctor', 'status', 'test', 'proxy', 'backup', 'update', 'logs'] as const).map(
+                (cmd) => (
+                  <button
+                    key={cmd}
+                    type="button"
+                    onClick={() => handleRunCliCommand(cmd)}
+                    className="rounded-md border border-slate-200 bg-white px-2.5 py-1 font-mono text-[11px] font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap cursor-pointer"
+                  >
+                    stardown {cmd}
+                  </button>
+                )
+              )}
             </div>
           </div>
         </section>

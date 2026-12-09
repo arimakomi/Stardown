@@ -249,45 +249,14 @@ CRONEOF
     ok "آپدیت خودکار روزانه yt-dlp تنظیم شد."
   fi
 
-  # Install global CLI helper: stardown
-  cat > "${CLI_BIN}" <<'CLIEOF'
-#!/usr/bin/env bash
-set -euo pipefail
-INSTALL_DIR="/opt/stardown"
-
-case "${1:-help}" in
-  start)     systemctl start stardown.service && echo "Stardown started." ;;
-  stop)      systemctl stop stardown.service && echo "Stardown stopped." ;;
-  restart)   systemctl restart stardown.service && echo "Stardown restarted." ;;
-  status)    systemctl status stardown.service --no-pager ;;
-  logs)      journalctl -u stardown.service -f -n 80 ;;
-  run)       cd "${INSTALL_DIR}" && exec "${INSTALL_DIR}/.venv/bin/python" bot.py ;;
-  config)    ${EDITOR:-nano} "${INSTALL_DIR}/.env" && systemctl restart stardown.service ;;
-  cookies)   ${EDITOR:-nano} "${INSTALL_DIR}/data/cookies.txt" ;;
-  update)
-    echo "Updating Stardown repository and yt-dlp..."
-    git -C "${INSTALL_DIR}" pull --ff-only
-    "${INSTALL_DIR}/.venv/bin/pip" install --upgrade -r "${INSTALL_DIR}/requirements.txt" --quiet
-    "${INSTALL_DIR}/.venv/bin/pip" install --upgrade "git+https://github.com/yt-dlp/yt-dlp.git" --quiet || true
-    systemctl restart stardown.service
-    echo "Update complete."
-    ;;
-  uninstall)
-    systemctl disable --now stardown.service || true
-    rm -f /etc/systemd/system/stardown.service /etc/cron.daily/stardown-ytdlp-update /usr/local/bin/stardown
-    systemctl daemon-reload || true
-    rm -rf "${INSTALL_DIR}"
-    echo "Stardown completely removed."
-    ;;
-  *)
-    echo "Stardown CLI — Telegram yt-dlp Bot Manager"
-    echo "Usage: stardown {start|stop|restart|status|logs|update|config|cookies|run|uninstall}"
-    ;;
-esac
-CLIEOF
-
-  chmod +x "${CLI_BIN}"
-  ok "دستور مدیریتی 'stardown' نصب شد."
+  # Install global CLI manager: /usr/local/bin/stardown
+  if [[ -f "${INSTALL_DIR}/stardown-cli.sh" ]]; then
+    install -m 755 "${INSTALL_DIR}/stardown-cli.sh" "${CLI_BIN}"
+  else
+    err "فایل stardown-cli.sh در مخزن یافت نشد."
+    exit 1
+  fi
+  ok "ابزار خط فرمان حرفه‌ای 'stardown' در ${CLI_BIN} نصب شد."
 }
 
 main() {
@@ -301,11 +270,12 @@ main() {
 
   echo ""
   echo -e "${GREEN}${BOLD}نصب بات Stardown با موفقیت کامل شد!${NC}"
-  echo "  مشاهده وضعیت:    stardown status"
-  echo "  مشاهده لاگ‌ها:    stardown logs"
-  echo "  آپدیت yt-dlp:    stardown update"
-  echo "  ویرایش تنظیمات:  stardown config"
-  echo "  تنظیم کوکی‌ها:   stardown cookies"
+  echo "  منوی تعاملی CLI:       stardown"
+  echo "  بررسی سلامت کامل:      stardown doctor"
+  echo "  تست دانلود لینک:       stardown test <URL>"
+  echo "  مشاهده وضعیت و لاگ:    stardown status | stardown logs"
+  echo "  مدیریت پروکسی و کوکی:  stardown proxy | stardown cookies"
+  echo "  بروزرسانی و پشتیبان:   stardown update | stardown backup"
 }
 
 main "$@"

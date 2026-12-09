@@ -2,6 +2,7 @@ import {
   StardownConfig,
   buildGitHubRepoUrl,
   buildInstallCommand,
+  buildWgetInstallCommand,
   getMaxFileSizeMb,
   sanitizeSlug,
 } from './stardownConfig';
@@ -19,8 +20,8 @@ function escapeDoubleQuoted(value: string): string {
 }
 
 function generateInstallSh(config: StardownConfig): string {
-  const user = sanitizeSlug(config.githubUsername, 'your-username');
-  const repo = sanitizeSlug(config.repoName, 'stardown');
+  const user = sanitizeSlug(config.githubUsername, 'arimakomi');
+  const repo = sanitizeSlug(config.repoName, 'Stardown');
   const branch = config.branch.trim() || 'main';
   const maxMb = getMaxFileSizeMb(config.botApiMode);
 
@@ -275,45 +276,14 @@ CRONEOF
     ok "آپدیت خودکار روزانه yt-dlp تنظیم شد."
   fi
 
-  # Install global CLI helper: stardown
-  cat > "\${CLI_BIN}" <<'CLIEOF'
-#!/usr/bin/env bash
-set -euo pipefail
-INSTALL_DIR="/opt/stardown"
-
-case "\${1:-help}" in
-  start)     systemctl start stardown.service && echo "Stardown started." ;;
-  stop)      systemctl stop stardown.service && echo "Stardown stopped." ;;
-  restart)   systemctl restart stardown.service && echo "Stardown restarted." ;;
-  status)    systemctl status stardown.service --no-pager ;;
-  logs)      journalctl -u stardown.service -f -n 80 ;;
-  run)       cd "\${INSTALL_DIR}" && exec "\${INSTALL_DIR}/.venv/bin/python" bot.py ;;
-  config)    \${EDITOR:-nano} "\${INSTALL_DIR}/.env" && systemctl restart stardown.service ;;
-  cookies)   \${EDITOR:-nano} "\${INSTALL_DIR}/data/cookies.txt" ;;
-  update)
-    echo "Updating Stardown repository and yt-dlp..."
-    git -C "\${INSTALL_DIR}" pull --ff-only
-    "\${INSTALL_DIR}/.venv/bin/pip" install --upgrade -r "\${INSTALL_DIR}/requirements.txt" --quiet
-    "\${INSTALL_DIR}/.venv/bin/pip" install --upgrade "git+https://github.com/yt-dlp/yt-dlp.git" --quiet || true
-    systemctl restart stardown.service
-    echo "Update complete."
-    ;;
-  uninstall)
-    systemctl disable --now stardown.service || true
-    rm -f /etc/systemd/system/stardown.service /etc/cron.daily/stardown-ytdlp-update /usr/local/bin/stardown
-    systemctl daemon-reload || true
-    rm -rf "\${INSTALL_DIR}"
-    echo "Stardown completely removed."
-    ;;
-  *)
-    echo "Stardown CLI — Telegram yt-dlp Bot Manager"
-    echo "Usage: stardown {start|stop|restart|status|logs|update|config|cookies|run|uninstall}"
-    ;;
-esac
-CLIEOF
-
-  chmod +x "\${CLI_BIN}"
-  ok "دستور مدیریتی 'stardown' نصب شد."
+  # Install global CLI manager: /usr/local/bin/stardown
+  if [[ -f "\${INSTALL_DIR}/stardown-cli.sh" ]]; then
+    install -m 755 "\${INSTALL_DIR}/stardown-cli.sh" "\${CLI_BIN}"
+  else
+    err "فایل stardown-cli.sh در مخزن یافت نشد."
+    exit 1
+  fi
+  ok "ابزار خط فرمان حرفه‌ای 'stardown' در \${CLI_BIN} نصب شد."
 }
 
 main() {
@@ -327,11 +297,524 @@ main() {
 
   echo ""
   echo -e "\${GREEN}\${BOLD}نصب بات Stardown با موفقیت کامل شد!\${NC}"
-  echo "  مشاهده وضعیت:    stardown status"
-  echo "  مشاهده لاگ‌ها:    stardown logs"
-  echo "  آپدیت yt-dlp:    stardown update"
-  echo "  ویرایش تنظیمات:  stardown config"
-  echo "  تنظیم کوکی‌ها:   stardown cookies"
+  echo "  منوی تعاملی CLI:       stardown"
+  echo "  بررسی سلامت کامل:      stardown doctor"
+  echo "  تست دانلود لینک:       stardown test <URL>"
+  echo "  مشاهده وضعیت و لاگ:    stardown status | stardown logs"
+  echo "  مدیریت پروکسی و کوکی:  stardown proxy | stardown cookies"
+  echo "  بروزرسانی و پشتیبان:   stardown update | stardown backup"
+}
+
+main "$@"
+`;
+}
+
+function generateStardownCliSh(config: StardownConfig): string {
+  const repoUrl = buildGitHubRepoUrl(config);
+  return `#!/usr/bin/env bash
+# ==============================================================================
+# Stardown CLI — Interactive & Scriptable Server Manager for Stardown Bot
+# Repository: ${repoUrl}
+# Engine:     https://github.com/yt-dlp/yt-dlp
+# ==============================================================================
+set -Eeuo pipefail
+
+INSTALL_DIR="\${STARDOWN_DIR:-/opt/stardown}"
+ENV_FILE="\${INSTALL_DIR}/.env"
+COOKIES_FILE="\${INSTALL_DIR}/data/cookies.txt"
+DOWNLOAD_DIR="\${INSTALL_DIR}/downloads"
+VENV_DIR="\${INSTALL_DIR}/.venv"
+SERVICE_NAME="stardown.service"
+CLI_BIN="/usr/local/bin/stardown"
+
+RED='\\033[0;31m'
+GREEN='\\033[0;32m'
+YELLOW='\\033[1;33m'
+BLUE='\\033[0;34m'
+CYAN='\\033[0;36m'
+BOLD='\\033[1m'
+DIM='\\033[2m'
+NC='\\033[0m'
+
+info() { echo -e "\${BLUE}[stardown]\${NC} $*"; }
+ok()   { echo -e "\${GREEN}[OK]\${NC} $*"; }
+warn() { echo -e "\${YELLOW}[WARN]\${NC} $*"; }
+err()  { echo -e "\${RED}[ERROR]\${NC} $*" >&2; }
+
+require_root_if_needed() {
+  if [[ "\${EUID}" -ne 0 ]]; then
+    if command -v sudo >/dev/null 2>&1; then
+      exec sudo -E "\$0" "\$@"
+    else
+      err "این دستور نیاز به دسترسی root یا sudo دارد."
+      exit 1
+    fi
+  fi
+}
+
+get_env_val() {
+  local key="\$1"
+  [[ -f "\${ENV_FILE}" ]] || return 0
+  awk -F= -v k="\${key}" '\$1 == k { sub(/^[^=]*=/, ""); print; exit }' "\${ENV_FILE}"
+}
+
+set_env_val() {
+  local key="\$1"
+  local value="\$2"
+  mkdir -p "\$(dirname "\${ENV_FILE}")"
+  touch "\${ENV_FILE}"
+  local tmp_file
+  tmp_file="\$(mktemp)"
+  awk -F= -v k="\${key}" -v v="\${value}" '
+    BEGIN { updated = 0 }
+    \$1 == k { print k "=" v; updated = 1; next }
+    { print }
+    END { if (!updated) print k "=" v }
+  ' "\${ENV_FILE}" > "\${tmp_file}"
+  mv "\${tmp_file}" "\${ENV_FILE}"
+  chmod 600 "\${ENV_FILE}"
+}
+
+restart_service_quiet() {
+  if command -v systemctl >/dev/null 2>&1 && systemctl list-unit-files | grep -q "^\${SERVICE_NAME}"; then
+    systemctl restart "\${SERVICE_NAME}"
+    ok "سرویس \${SERVICE_NAME} مجدداً راه‌اندازی شد."
+  else
+    warn "systemd فعال نیست؛ در صورت اجرای دستی، بات را دوباره اجرا کنید."
+  fi
+}
+
+cmd_help() {
+  echo -e "\${CYAN}\${BOLD}Stardown CLI\${NC} — مدیریت کامل بات دانلودر تلگرام (yt-dlp)"
+  echo ""
+  echo -e "\${BOLD}استفاده:\${NC} stardown <command> [options]"
+  echo ""
+  echo -e "\${BOLD}مدیریت سرویس:\${NC}"
+  echo "  menu                       باز کردن منوی تعاملی مدیریت (پیش‌فرض بدون آرگومان)"
+  echo "  start | stop | restart     شروع، توقف یا راه‌اندازی مجدد سرویس بات"
+  echo "  status                     نمایش وضعیت سرویس و مصرف منابع"
+  echo "  logs [N|errors]            نمایش زنده لاگ‌ها (مثلاً: stardown logs 120 یا stardown logs errors)"
+  echo "  run                        اجرای مستقیم بات در پیش‌زمینه برای دیباگ"
+  echo ""
+  echo -e "\${BOLD}عیب‌یابی و تست:\${NC}"
+  echo "  doctor                     بررسی ۸ موردی سلامت سرویس، yt-dlp، FFmpeg، دیسک و API تلگرام"
+  echo "  test <URL>                 تست استخراج لینک با yt-dlp و پروکسی/کوکی فعلی Stardown"
+  echo "  version                    نمایش نسخه Stardown، پایتون، yt-dlp و FFmpeg"
+  echo ""
+  echo -e "\${BOLD}پیکربندی سریع:\${NC}"
+  echo "  config                     ویرایش فایل .env و ری‌استارت خودکار"
+  echo "  set-token                  تغییر و اعتبارسنجی آنلاین توکن بات تلگرام"
+  echo "  proxy [url|off|show]       تنظیم، نمایش یا غیرفعال کردن پروکسی HTTP/SOCKS5"
+  echo "  cookies [status|import|edit|clear]  مدیریت فایل cookies.txt (اینستاگرام/یوتیوب)"
+  echo ""
+  echo -e "\${BOLD}نگهداری و بروزرسانی:\${NC}"
+  echo "  update [all|bot|ytdlp]     بروزرسانی مخزن گیت‌هاب، CLI و آخرین نسخه yt-dlp"
+  echo "  backup [dir]               پشتیبان‌گیری رمزنگاری-سطح فایل (chmod 600) از .env و cookies.txt"
+  echo "  clean                      پاک‌سازی فایل‌های موقت دانلود و آزادسازی فضا"
+  echo "  uninstall [--yes]          حذف کامل Stardown، سرویس systemd و فایل‌ها"
+}
+
+cmd_version() {
+  local commit="unknown"
+  local commit_date=""
+  if [[ -d "\${INSTALL_DIR}/.git" ]]; then
+    commit="\$(git -C "\${INSTALL_DIR}" rev-parse --short HEAD 2>/dev/null || echo 'unknown')"
+    commit_date="\$(git -C "\${INSTALL_DIR}" log -1 --format=%cs 2>/dev/null || true)"
+  fi
+  local py_ver="missing"
+  [[ -x "\${VENV_DIR}/bin/python" ]] && py_ver="\$("\${VENV_DIR}/bin/python" --version 2>&1)"
+  local ytdlp_ver="missing"
+  [[ -x "\${VENV_DIR}/bin/yt-dlp" ]] && ytdlp_ver="\$("\${VENV_DIR}/bin/yt-dlp" --version 2>&1)"
+  local ff_ver="missing"
+  command -v ffmpeg >/dev/null 2>&1 && ff_ver="\$(ffmpeg -version 2>/dev/null | head -n 1 | awk '{print \$3}')"
+  local api_mode="\$(get_env_val BOT_API_MODE)"
+
+  echo -e "\${CYAN}\${BOLD}Stardown Version Info\${NC}"
+  echo "  Stardown commit : \${commit} \${commit_date:+(\${commit_date})}"
+  echo "  Python          : \${py_ver}"
+  echo "  yt-dlp          : \${ytdlp_ver}"
+  echo "  FFmpeg          : \${ff_ver}"
+  echo "  Telegram Mode   : \${api_mode:-standard}"
+  echo "  Install Dir     : \${INSTALL_DIR}"
+}
+
+cmd_doctor() {
+  echo -e "\${CYAN}\${BOLD}=== Stardown Health Diagnostics (doctor) ===\${NC}"
+  local issues=0
+
+  # 1. systemd service
+  if command -v systemctl >/dev/null 2>&1; then
+    if systemctl is-active --quiet "\${SERVICE_NAME}"; then
+      ok "سرویس \${SERVICE_NAME} فعال و در حال اجرا است."
+    else
+      warn "سرویس \${SERVICE_NAME} متوقف است (برای شروع: stardown start)."
+      issues=\$((issues + 1))
+    fi
+  else
+    warn "systemd روی این سیستم نصب نیست."
+  fi
+
+  # 2. Python virtualenv
+  if [[ -x "\${VENV_DIR}/bin/python" ]]; then
+    ok "محیط پایتون سالم است (\$("\${VENV_DIR}/bin/python" --version 2>&1))."
+  else
+    err "محیط پایتون در \${VENV_DIR} یافت نشد."
+    issues=\$((issues + 1))
+  fi
+
+  # 3. yt-dlp
+  if [[ -x "\${VENV_DIR}/bin/yt-dlp" ]]; then
+    ok "موتور yt-dlp آماده است (نسخه \$("\${VENV_DIR}/bin/yt-dlp" --version))."
+  else
+    err "باینری yt-dlp یافت نشد (اجرا کنید: stardown update ytdlp)."
+    issues=\$((issues + 1))
+  fi
+
+  # 4. FFmpeg
+  if command -v ffmpeg >/dev/null 2>&1; then
+    ok "FFmpeg نصب است (\$(ffmpeg -version | head -n 1 | awk '{print \$3}'))."
+  else
+    err "FFmpeg نصب نیست؛ ادغام صدا/تصویر 1080p و استخراج MP3 کار نخواهد کرد."
+    issues=\$((issues + 1))
+  fi
+
+  # 5. .env & permissions
+  if [[ -f "\${ENV_FILE}" ]]; then
+    local perms
+    perms="\$(stat -c '%a' "\${ENV_FILE}" 2>/dev/null || stat -f '%Lp' "\${ENV_FILE}" 2>/dev/null || echo 'unknown')"
+    if [[ "\${perms}" == "600" ]]; then
+      ok "فایل .env موجود است و دسترسی امن (600) دارد."
+    else
+      warn "دسترسی فایل .env برابر \${perms} است؛ توصیه می‌شود chmod 600 \${ENV_FILE} اجرا شود."
+    fi
+  else
+    err "فایل .env وجود ندارد."
+    issues=\$((issues + 1))
+  fi
+
+  # 6. cookies.txt
+  if [[ -f "\${COOKIES_FILE}" ]] && [[ -s "\${COOKIES_FILE}" ]]; then
+    local cookie_lines
+    cookie_lines="\$(grep -cvE '^(#|\$)' "\${COOKIES_FILE}" || true)"
+    ok "فایل cookies.txt فعال است (\${cookie_lines} ورودی کوکی)."
+  else
+    info "فایل cookies.txt خالی است (اختیاری؛ برای استوری اینستاگرام و محدودیت یوتیوب مفید است)."
+  fi
+
+  # 7. Disk space
+  mkdir -p "\${DOWNLOAD_DIR}"
+  local free_human
+  free_human="\$(df -h "\${DOWNLOAD_DIR}" | awk 'NR==2 {print \$4 " آزاد از " \$2 " (" \$5 " مصرف شده)"}')"
+  ok "فضای دیسک مسیر دانلود: \${free_human}"
+
+  # 8. Telegram API getMe check
+  local token proxy
+  token="\$(get_env_val BOT_TOKEN)"
+  proxy="\$(get_env_val PROXY_URL)"
+  if [[ -z "\${token}" ]]; then
+    err "مقدار BOT_TOKEN در .env خالی است (اجرا کنید: stardown set-token)."
+    issues=\$((issues + 1))
+  else
+    local curl_args=(-fsSL --max-time 10)
+    [[ -n "\${proxy}" ]] && curl_args+=(--proxy "\${proxy}")
+    local resp
+    resp="\$(curl "\${curl_args[@]}" "https://api.telegram.org/bot\${token}/getMe" 2>/dev/null || true)"
+    if echo "\${resp}" | grep -q '"ok":true'; then
+      local uname
+      uname="\$(echo "\${resp}" | jq -r '.result.username // "stardown_bot"' 2>/dev/null || echo 'verified')"
+      ok "اتصال به Telegram API برقرار است (@\${uname})\${proxy:+ از طریق پروکسی}."
+    else
+      err "اتصال به api.telegram.org ناموفق بود! اگر سرور محدود است پروکسی تنظیم کنید: stardown proxy socks5://..."
+      issues=\$((issues + 1))
+    fi
+  fi
+
+  echo ""
+  if [[ "\${issues}" -eq 0 ]]; then
+    echo -e "\${GREEN}\${BOLD}نتیجه: تمام بررسی‌های Stardown با موفقیت پاس شد (0 خطا).\${NC}"
+  else
+    echo -e "\${YELLOW}\${BOLD}نتیجه: \${issues} مورد نیاز به بررسی دارد.\${NC}"
+    return 1
+  fi
+}
+
+cmd_test() {
+  local url="\${1:-}"
+  if [[ -z "\${url}" ]]; then
+    err "لطفاً یک لینک وارد کنید. نمونه: stardown test https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    exit 1
+  fi
+  if [[ ! -x "\${VENV_DIR}/bin/yt-dlp" ]]; then
+    err "yt-dlp نصب نیست."
+    exit 1
+  fi
+
+  local proxy
+  proxy="\$(get_env_val PROXY_URL)"
+  local args=(--no-playlist --skip-download --print "Extractor: %(extractor_key)s | Title: %(title)s | Uploader: %(uploader)s | Duration: %(duration_string)s")
+  [[ -n "\${proxy}" ]] && args+=(--proxy "\${proxy}")
+  [[ -f "\${COOKIES_FILE}" && -s "\${COOKIES_FILE}" ]] && args+=(--cookies "\${COOKIES_FILE}")
+
+  info "در حال تست استخراج لینک با yt-dlp و تنظیمات فعلی Stardown..."
+  "\${VENV_DIR}/bin/yt-dlp" "\${args[@]}" "\${url}"
+  ok "تست لینک با موفقیت انجام شد."
+}
+
+cmd_set_token() {
+  require_root_if_needed "set-token"
+  local new_token=""
+  read -r -p "توکن جدید بات تلگرام (BOT_TOKEN): " new_token
+  if [[ ! "\${new_token}" =~ ^[0-9]{7,12}:[A-Za-z0-9_-]{30,60}$ ]]; then
+    err "فرمت توکن نامعتبر است."
+    exit 1
+  fi
+
+  local proxy curl_args=(-fsSL --max-time 10)
+  proxy="\$(get_env_val PROXY_URL)"
+  [[ -n "\${proxy}" ]] && curl_args+=(--proxy "\${proxy}")
+  local resp
+  resp="\$(curl "\${curl_args[@]}" "https://api.telegram.org/bot\${new_token}/getMe" 2>/dev/null || true)"
+  if echo "\${resp}" | grep -q '"ok":true'; then
+    ok "توکن تأیید شد (@\$(echo "\${resp}" | jq -r '.result.username // "bot"' 2>/dev/null || echo 'bot'))."
+  else
+    warn "تأیید آنلاین ناموفق بود؛ توکن ذخیره می‌شود اما اتصال/پروکسی را با stardown doctor بررسی کنید."
+  fi
+
+  set_env_val "BOT_TOKEN" "\${new_token}"
+  ok "BOT_TOKEN در \${ENV_FILE} ذخیره شد."
+  restart_service_quiet
+}
+
+cmd_proxy() {
+  local action="\${1:-show}"
+  case "\${action}" in
+    show)
+      local current
+      current="\$(get_env_val PROXY_URL)"
+      if [[ -n "\${current}" ]]; then
+        info "پروکسی فعلی: \${current}"
+      else
+        info "پروکسی در حال حاضر غیرفعال است."
+      fi
+      ;;
+    off|disable|clear)
+      require_root_if_needed "proxy" "off"
+      set_env_val "PROXY_URL" ""
+      ok "پروکسی غیرفعال شد."
+      restart_service_quiet
+      ;;
+    http://*|https://*|socks5://*|socks5h://*)
+      require_root_if_needed "proxy" "\${action}"
+      set_env_val "PROXY_URL" "\${action}"
+      ok "پروکسی روی \${action} تنظیم شد."
+      restart_service_quiet
+      ;;
+    *)
+      err "فرمت نامعتبر. نمونه‌ها: stardown proxy socks5://127.0.0.1:1080 | stardown proxy off | stardown proxy show"
+      exit 1
+      ;;
+  esac
+}
+
+cmd_cookies() {
+  local sub="\${1:-status}"
+  mkdir -p "\$(dirname "\${COOKIES_FILE}")"
+  touch "\${COOKIES_FILE}"
+
+  case "\${sub}" in
+    status)
+      if [[ -s "\${COOKIES_FILE}" ]]; then
+        local count size
+        count="\$(grep -cvE '^(#|\$)' "\${COOKIES_FILE}" || true)"
+        size="\$(du -h "\${COOKIES_FILE}" | awk '{print \$1}')"
+        ok "cookies.txt فعال است: \${count} ردیف (\${size}) — مسیر: \${COOKIES_FILE}"
+      else
+        info "فایل cookies.txt خالی است. برای وارد کردن: stardown cookies import /path/to/cookies.txt"
+      fi
+      ;;
+    import)
+      require_root_if_needed "cookies" "import" "\${2:-}"
+      local src="\${2:-}"
+      if [[ -z "\${src}" || ! -f "\${src}" ]]; then
+        err "فایل مبدا یافت نشد. نمونه: stardown cookies import ~/cookies.txt"
+        exit 1
+      fi
+      install -m 600 "\${src}" "\${COOKIES_FILE}"
+      ok "فایل کوکی با موفقیت به \${COOKIES_FILE} منتقل شد (chmod 600)."
+      restart_service_quiet
+      ;;
+    clear)
+      require_root_if_needed "cookies" "clear"
+      : > "\${COOKIES_FILE}"
+      chmod 600 "\${COOKIES_FILE}"
+      ok "فایل cookies.txt پاک‌سازی شد."
+      ;;
+    edit)
+      require_root_if_needed "cookies" "edit"
+      \${EDITOR:-nano} "\${COOKIES_FILE}"
+      chmod 600 "\${COOKIES_FILE}"
+      ok "تغییرات cookies.txt ذخیره شد."
+      ;;
+    *)
+      err "زیرفرمان نامعتبر. استفاده: stardown cookies {status|import <file>|edit|clear}"
+      exit 1
+      ;;
+  esac
+}
+
+cmd_update() {
+  require_root_if_needed "update" "\${1:-all}"
+  local target="\${1:-all}"
+  local old_ytdlp="unknown"
+  [[ -x "\${VENV_DIR}/bin/yt-dlp" ]] && old_ytdlp="\$("\${VENV_DIR}/bin/yt-dlp" --version 2>/dev/null || echo 'unknown')"
+
+  if [[ "\${target}" == "all" || "\${target}" == "bot" ]]; then
+    info "در حال دریافت آخرین نسخه Stardown از گیت‌هاب..."
+    git -C "\${INSTALL_DIR}" pull --ff-only
+    "\${VENV_DIR}/bin/pip" install --upgrade -r "\${INSTALL_DIR}/requirements.txt" --quiet
+    if [[ -f "\${INSTALL_DIR}/stardown-cli.sh" ]]; then
+      install -m 755 "\${INSTALL_DIR}/stardown-cli.sh" "\${CLI_BIN}"
+    fi
+    ok "سورس Stardown و ابزار CLI بروزرسانی شدند."
+  fi
+
+  if [[ "\${target}" == "all" || "\${target}" == "ytdlp" ]]; then
+    info "در حال بروزرسانی yt-dlp از https://github.com/yt-dlp/yt-dlp ..."
+    "\${VENV_DIR}/bin/pip" install --upgrade "git+https://github.com/yt-dlp/yt-dlp.git" --quiet || \\
+      "\${VENV_DIR}/bin/pip" install --upgrade yt-dlp --quiet
+    local new_ytdlp="\$("\${VENV_DIR}/bin/yt-dlp" --version 2>/dev/null || echo 'latest')"
+    ok "yt-dlp بروزرسانی شد: \${old_ytdlp} -> \${new_ytdlp}"
+  fi
+
+  restart_service_quiet
+}
+
+cmd_backup() {
+  require_root_if_needed "backup" "\${1:-}"
+  local out_dir="\${1:-/root/stardown-backups}"
+  mkdir -p "\${out_dir}"
+  local stamp archive
+  stamp="\$(date +%Y%m%d-%H%M%S)"
+  archive="\${out_dir}/stardown-backup-\${stamp}.tar.gz"
+
+  local items=()
+  [[ -f "\${ENV_FILE}" ]] && items+=(".env")
+  [[ -f "\${COOKIES_FILE}" ]] && items+=("data/cookies.txt")
+
+  if [[ "\${#items[@]}" -eq 0 ]]; then
+    warn "فایلی برای پشتیبان‌گیری یافت نشد."
+    exit 1
+  fi
+
+  tar -czf "\${archive}" -C "\${INSTALL_DIR}" "\${items[@]}"
+  chmod 600 "\${archive}"
+  ok "نسخه پشتیبان امن (chmod 600) ساخته شد: \${archive}"
+}
+
+cmd_clean() {
+  require_root_if_needed "clean"
+  mkdir -p "\${DOWNLOAD_DIR}"
+  local before
+  before="\$(du -sh "\${DOWNLOAD_DIR}" | awk '{print \$1}')"
+  rm -rf "\${DOWNLOAD_DIR:?}"/*
+  ok "پوشه موقت دانلودها پاک‌سازی شد (حجم آزادشده: \${before})."
+}
+
+cmd_logs() {
+  local arg="\${1:-80}"
+  if [[ "\${arg}" == "errors" ]]; then
+    journalctl -u "\${SERVICE_NAME}" -p err..warning -n 100 --no-pager
+  else
+    journalctl -u "\${SERVICE_NAME}" -f -n "\${arg}"
+  fi
+}
+
+cmd_uninstall() {
+  require_root_if_needed "uninstall" "\${1:-}"
+  if [[ "\${1:-}" != "--yes" ]]; then
+    warn "این عملیات سرویس stardown.service، ابزار CLI و کل پوشه \${INSTALL_DIR} را حذف می‌کند."
+    read -r -p "آیا مطمئن هستید؟ برای تأیید عبارت YES را بنویسید: " confirm
+    [[ "\${confirm}" == "YES" ]] || { info "عملیات حذف لغو شد."; exit 0; }
+  fi
+  systemctl disable --now "\${SERVICE_NAME}" >/dev/null 2>&1 || true
+  rm -f "/etc/systemd/system/\${SERVICE_NAME}" /etc/cron.daily/stardown-ytdlp-update "\${CLI_BIN}"
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  rm -rf "\${INSTALL_DIR}"
+  ok "Stardown به‌طور کامل از سیستم حذف شد."
+}
+
+cmd_menu() {
+  while true; do
+    echo ""
+    echo -e "\${CYAN}\${BOLD}┌────────────────────────────────────────────────────┐\${NC}"
+    echo -e "\${CYAN}\${BOLD}│          Stardown CLI — پنل مدیریت سرور            │\${NC}"
+    echo -e "\${CYAN}\${BOLD}└────────────────────────────────────────────────────┘\${NC}"
+    echo "  1) وضعیت سرویس (status)         7) تغییر توکن بات (set-token)"
+    echo "  2) بررسی سلامت کامل (doctor)    8) تنظیم/حذف پروکسی (proxy)"
+    echo "  3) مشاهده زنده لاگ‌ها (logs)     9) وضعیت کوکی‌ها (cookies)"
+    echo "  4) تست دانلود لینک (test)       10) پشتیبان‌گیری (backup)"
+    echo "  5) راه‌اندازی مجدد (restart)    11) پاک‌سازی دانلودها (clean)"
+    echo "  6) آپدیت بات و yt-dlp (update)  12) نمایش نسخه‌ها (version)"
+    echo "  0) خروج"
+    echo ""
+    read -r -p "شماره گزینه را وارد کنید [0-12]: " choice || break
+    case "\${choice}" in
+      1) systemctl status "\${SERVICE_NAME}" --no-pager || true ;;
+      2) cmd_doctor || true ;;
+      3) cmd_logs 80 ;;
+      4) read -r -p "لینک تست را وارد کنید: " test_url && cmd_test "\${test_url}" || true ;;
+      5) require_root_if_needed "restart"; restart_service_quiet ;;
+      6) cmd_update all ;;
+      7) cmd_set_token ;;
+      8) read -r -p "آدرس پروکسی (یا off برای حذف): " p && cmd_proxy "\${p}" || true ;;
+      9) cmd_cookies status ;;
+      10) cmd_backup ;;
+      11) cmd_clean ;;
+      12) cmd_version ;;
+      0) break ;;
+      *) warn "گزینه نامعتبر است." ;;
+    esac
+  done
+}
+
+main() {
+  local cmd="\${1:-}"
+  if [[ -z "\${cmd}" ]]; then
+    if [[ -t 0 && -t 1 ]]; then
+      cmd_menu
+    else
+      cmd_help
+    fi
+    exit 0
+  fi
+  shift || true
+
+  case "\${cmd}" in
+    menu)                cmd_menu ;;
+    start)               require_root_if_needed "start"; systemctl start "\${SERVICE_NAME}" && ok "Stardown شروع به کار کرد." ;;
+    stop)                require_root_if_needed "stop"; systemctl stop "\${SERVICE_NAME}" && ok "Stardown متوقف شد." ;;
+    restart)             require_root_if_needed "restart"; restart_service_quiet ;;
+    status)              systemctl status "\${SERVICE_NAME}" --no-pager ;;
+    logs)                cmd_logs "\${1:-80}" ;;
+    run)                 cd "\${INSTALL_DIR}" && exec "\${VENV_DIR}/bin/python" bot.py ;;
+    config)              require_root_if_needed "config"; \${EDITOR:-nano} "\${ENV_FILE}" && chmod 600 "\${ENV_FILE}" && restart_service_quiet ;;
+    doctor)              cmd_doctor ;;
+    test)                cmd_test "\${1:-}" ;;
+    set-token)           cmd_set_token ;;
+    proxy)               cmd_proxy "\${1:-show}" ;;
+    cookies)             cmd_cookies "\${1:-status}" "\${2:-}" ;;
+    update)              cmd_update "\${1:-all}" ;;
+    backup)              cmd_backup "\${1:-}" ;;
+    clean)               cmd_clean ;;
+    version|-v|--version) cmd_version ;;
+    uninstall)           cmd_uninstall "\${1:-}" ;;
+    help|-h|--help)      cmd_help ;;
+    *)
+      err "دستور ناشناخته: \${cmd}"
+      cmd_help
+      exit 1
+      ;;
+  esac
 }
 
 main "$@"
@@ -1148,57 +1631,196 @@ ${localApiService}${volumesBlock}`;
 }
 
 function generateReadme(config: StardownConfig): string {
+  const user = sanitizeSlug(config.githubUsername, 'arimakomi');
+  const repo = sanitizeSlug(config.repoName, 'Stardown');
+  const branch = config.branch.trim() || 'main';
   const installCmd = buildInstallCommand(config);
+  const wgetCmd = buildWgetInstallCommand(config);
   const repoUrl = buildGitHubRepoUrl(config);
   const maxMb = getMaxFileSizeMb(config.botApiMode);
 
-  return `# Stardown — بات دانلودر همه‌کاره تلگرام (مبتنی بر yt-dlp)
+  return `<div align="center">
 
-**Stardown** یک بات تلگرام سریع و متن‌باز مبتنی بر مخزن رسمی [yt-dlp/yt-dlp](https://github.com/yt-dlp/yt-dlp) است که امکان دانلود ویدئو و صوت از بیش از ۱۰۰۰ سایت (یوتیوب، اینستاگرام، تیک‌تاک، ایکس/توییتر، آپارات، ساندکلود، ردیت، پینترست و لینک‌های مستقیم) را با انتخاب کیفیت و نوار پیشرفت زنده فراهم می‌کند.
+# Stardown
+
+**بات تلگرام دانلودر همه‌کاره مبتنی بر [yt-dlp](https://github.com/yt-dlp/yt-dlp) با نصب تک‌دستوره، سرویس systemd و ابزار CLI حرفه‌ای**
+
+*Universal Telegram Media Downloader Bot powered by \`yt-dlp\` with one-command Linux installer & full CLI manager.*
+
+[![Engine: yt-dlp](https://img.shields.io/badge/Engine-yt--dlp-0284c7?style=flat-square)](https://github.com/yt-dlp/yt-dlp)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square)](https://www.python.org/)
+[![Telegram Bot API](https://img.shields.io/badge/Telegram-Bot%20API%20%7C%202GB%20Local-26A5E4?style=flat-square)](https://core.telegram.org/bots/api)
+[![Linux & Docker](https://img.shields.io/badge/Deploy-Linux%20systemd%20%7C%20Docker-0f172a?style=flat-square)](#-نصب-تکدستوره-از-گیتهاب-لینوکس)
+
+</div>
+
+---
+
+## قابلیت‌های کلیدی (Features)
+
+| قابلیت | توضیحات فنی |
+| :--- | :--- |
+| **پشتیبانی از ۱۰۰۰+ سایت** | دانلود از یوتیوب (4K/Shorts)، اینستاگرام (ریلز/پست/استوری)، تیک‌تاک (بدون واترمارک)، ایکس/توییتر، آپارات، ساندکلود، ردیت، پینترست، ویمیو، فیسبوک، توییچ و لینک‌های مستقیم/HLS |
+| **انتخاب کیفیت تعاملی** | نمایش کیبورد شیشه‌ای در تلگرام برای انتخاب \`Auto\`، \`1080p\`، \`720p\`، \`480p\` یا استخراج مستقیم صوت (\`MP3 320k\` / \`M4A\` / \`Opus\`) با ادغام خودکار صدا و تصویر توسط \`FFmpeg\` |
+| **نوار پیشرفت زنده** | نمایش درصد پیشرفت، سرعت لحظه‌ای و زمان باقی‌مانده دانلود به‌صورت کنترل‌شده (بدون محدودیت Rate-Limit تلگرام) |
+| **حالت استاندارد و ۲ گیگابایتی** | پشتیبانی از API استاندارد تلگرام (تا ۵۰ مگابایت) و حالت \`Local Bot API\` (تا ۲ گیگابایت) |
+| **نصاب تک‌دستوره هوشمند** | نصب خودکار \`python3\`، \`venv\`، \`ffmpeg\`، \`git\`، آخرین نسخه \`yt-dlp\`، دریافت و اعتبارسنجی آنلاین توکن تلگرام و راه‌اندازی سرویس دائمی \`systemd\` |
+| **ابزار خط فرمان \`stardown\`** | منوی تعاملی، عیب‌یابی ۸ موردی (\`doctor\`)، تست زنده لینک (\`test\`)، مدیریت پروکسی و کوکی، پشتیبان‌گیری و بروزرسانی تک‌دستوره |
+| **پروکسی، کوکی و کنترل دسترسی** | پشتیبانی کامل از پروکسی \`HTTP/SOCKS5\`، فایل \`cookies.txt\`، عضویت اجباری کانال، لیست مجاز کاربران (Whitelist) و آپدیت روزانه \`yt-dlp\` |
+
+---
 
 ## نصب تک‌دستوره از گیت‌هاب (لینوکس)
+
+روی هر سرور لینوکس (**Ubuntu / Debian / CentOS / Rocky / Fedora / Arch / Alpine**) کافیست یکی از دستورات زیر را اجرا کنید:
+
+**با \`curl\` (پیشنهادی):**
 
 \`\`\`bash
 ${installCmd}
 \`\`\`
 
-نصاب تعاملی به‌صورت خودکار تمام موارد زیر را بررسی، دریافت و پیکربندی می‌کند:
-1. نصب پیش‌نیازهای سیستم (\`python3\`، \`ffmpeg\`، \`git\`، \`curl\`)
-2. دریافت آخرین نسخه سورس **Stardown** از گیت‌هاب (${repoUrl}) و نصب آخرین نسخه **yt-dlp**
-3. دریافت و اعتبارسنجی پیش‌نیازهای تلگرام (\`BOT_TOKEN\` از \`@BotFather\`، آیدی ادمین، کانال عضویت اجباری، پروکسی و حالت ${maxMb}MB)
-4. ساخت سرویس دائمی \`systemd\` (\`stardown.service\`) و ابزار خط فرمان \`stardown\`
-
-## انتشار سریع مخزن روی گیت‌هاب خودتان
-
-اگر هنوز فایل‌ها را روی گیت‌هاب قرار نداده‌اید، اسکریپت \`publish-github.sh\` را اجرا کنید تا مخزن را بسازد و پوش کند:
+**با \`wget\`:**
 
 \`\`\`bash
-chmod +x publish-github.sh
-./publish-github.sh
+${wgetCmd}
 \`\`\`
 
-## دستورات مدیریتی روی سرور
+### نصاب دقیقاً چه کارهایی انجام می‌دهد؟
+
+1. بررسی دسترسی \`root/sudo\` و نصب خودکار پیش‌نیازهای سیستم (\`python3\`، \`python3-venv\`، \`ffmpeg\`، \`git\`، \`curl\`، \`jq\`).
+2. کلون مخزن **${user}/${repo}** (شاخه \`${branch}\`) در مسیر \`/opt/stardown\` با پشتیبانی از مخازن Public و Private.
+3. ساخت محیط ایزوله پایتون (\`.venv\`) و نصب مستقیم آخرین نسخه **yt-dlp** از \`https://github.com/yt-dlp/yt-dlp.git\`.
+4. دریافت تعاملی پیش‌نیازهای تلگرام (پروکسی اختیاری، \`BOT_TOKEN\` با تست زنده \`getMe\`، آیدی عددی ادمین‌ها، کانال عضویت اجباری و حالت ${maxMb}MB) و ذخیره امن در \`/opt/stardown/.env\` با سطح دسترسی \`chmod 600\`.
+5. ساخت و فعال‌سازی سرویس دائمی \`stardown.service\`، تنظیم Cron روزانه آپدیت \`yt-dlp\` و نصب ابزار CLI در \`/usr/local/bin/stardown\`.
+
+---
+
+## پیش‌نیازهای تلگرام و گیت‌هاب (Prerequisites)
+
+پیش از اجرای دستور نصب، موارد زیر را آماده داشته باشید:
+
+1. **توکن بات تلگرام (\`BOT_TOKEN\`)**: به [@BotFather](https://t.me/BotFather) پیام دهید، دستور \`/newbot\` را بزنید، نام **Stardown** را انتخاب کرده و توکن دریافتی را ذخیره کنید.
+2. **آیدی عددی ادمین (\`ADMIN_IDS\`)**: به [@userinfobot](https://t.me/userinfobot) پیام دهید تا آیدی عددی خود را برای دسترسی به دستورات مدیریتی دریافت کنید.
+3. **اختیاری — حالت فایل تا ۲ گیگابایت**: برای ارسال فایل‌های حجیم‌تر از ۵۰ مگابایت، \`API_ID\` و \`API_HASH\` خود را از [my.telegram.org](https://my.telegram.org) بگیرید و از بخش Docker زیر استفاده کنید.
+4. **اختیاری — کوکی مرورگر (\`cookies.txt\`)**: برای دانلود استوری اینستاگرام یا رفع محدودیت «Sign in to confirm you're not a bot» در یوتیوب، کوکی‌ها را با فرمت Netscape خروجی گرفته و با \`stardown cookies import\` وارد کنید.
+
+---
+
+## مرجع کامل ابزار خط فرمان (Stardown CLI)
+
+پس از نصب، با اجرای دستور \`stardown\` بدون آرگومان **منوی تعاملی مدیریت سرور** باز می‌شود. همچنین تمام دستورات زیر به‌صورت مستقیم قابل اجرا هستند:
+
+| دستور CLI | عملکرد |
+| :--- | :--- |
+| \`stardown\` یا \`stardown menu\` | باز کردن منوی تعاملی مدیریت بات روی ترمینال |
+| \`stardown doctor\` | بررسی سلامت ۸ بخش: سرویس، پایتون، \`yt-dlp\`، \`FFmpeg\`، امنیت \`.env\`، کوکی‌ها، فضای دیسک و تست زنده API تلگرام |
+| \`stardown test <URL>\` | تست استخراج و بررسی لینک با موتور \`yt-dlp\` و پروکسی/کوکی فعلی سرور |
+| \`stardown status\` | نمایش وضعیت سرویس \`stardown.service\` و مصرف حافظه |
+| \`stardown logs [N\\|errors]\` | مشاهده زنده لاگ‌ها (یا فقط خطاها با \`stardown logs errors\`) |
+| \`stardown start \\| stop \\| restart\` | شروع، توقف یا راه‌اندازی مجدد سرویس بات |
+| \`stardown set-token\` | تغییر توکن بات تلگرام، اعتبارسنجی آنلاین با \`getMe\` و ری‌استارت خودکار |
+| \`stardown proxy [url\\|off\\|show]\` | تنظیم سریع پروکسی (مثلاً \`stardown proxy socks5://127.0.0.1:1080\`) یا غیرفعال‌سازی آن |
+| \`stardown cookies [status\\|import <file>\\|edit\\|clear]\` | مدیریت و واردسازی امن فایل \`cookies.txt\` |
+| \`stardown update [all\\|bot\\|ytdlp]\` | بروزرسانی سورس Stardown از گیت‌هاب، ابزار CLI و آخرین نسخه \`yt-dlp\` |
+| \`stardown backup [dir]\` | تهیه نسخه پشتیبان فشرده (\`chmod 600\`) از \`.env\` و \`cookies.txt\` |
+| \`stardown clean\` | پاک‌سازی فایل‌های موقت دانلود و آزادسازی فضای دیسک |
+| \`stardown config\` | ویرایش مستقیم فایل \`.env\` و ری‌استارت خودکار |
+| \`stardown version\` | نمایش نسخه Stardown، پایتون، \`yt-dlp\` و \`FFmpeg\` |
+| \`stardown uninstall [--yes]\` | حذف کامل سرویس، Cron، ابزار CLI و پوشه \`/opt/stardown\` |
+
+---
+
+## دستورات داخل بات تلگرام
+
+| دستور | دسترسی | توضیح |
+| :--- | :--- | :--- |
+| \`/start\` | همه کاربران | پیام خوش‌آمدگویی و نمایش سقف حجم فایل |
+| \`/help\` | همه کاربران | راهنمای ارسال لینک و انتخاب کیفیت |
+| \`/stats\` | فقط ادمین | نمایش تعداد دانلودها، حالت API، همزمانی و وضعیت پروکسی |
+| \`/update_ytdlp\` | فقط ادمین | بروزرسانی فوری \`yt-dlp\` از مخزن گیت‌هاب بدون نیاز به SSH |
+| \`/allow <user_id>\` | فقط ادمین | افزودن کاربر جدید به لیست مجاز (در حالت \`whitelist\`) |
+
+---
+
+## اجرا با Docker و پشتیبانی ۲ گیگابایتی (Local Bot API)
 
 \`\`\`bash
-stardown status     # مشاهده وضعیت اجرای بات
-stardown logs       # نمایش زنده لاگ‌ها
-stardown restart    # راه‌اندازی مجدد بات
-stardown update     # بروزرسانی سورس و آخرین نسخه yt-dlp
-stardown config     # ویرایش فایل .env
-stardown cookies    # قرار دادن cookies.txt برای اینستاگرام و یوتیوب
-stardown uninstall  # حذف کامل بات و سرویس
-\`\`\`
-
-## اجرای داکری (اختیاری)
-
-\`\`\`bash
+git clone ${repoUrl}.git
+cd ${repo}
 cp .env.example .env
+nano .env
 docker compose up -d --build
 \`\`\`
 
+برای فعال‌سازی ارسال فایل تا **۲ گیگابایت**، در فایل \`.env\` مقدار \`BOT_API_MODE=local_api\`، \`TELEGRAM_API_ID\` و \`TELEGRAM_API_HASH\` را تنظیم کرده و سرویس \`telegram-bot-api\` را اجرا کنید.
+
 ---
-Repository: ${escapeDoubleQuoted(repoUrl)}
-Engine: https://github.com/yt-dlp/yt-dlp
+
+## مرجع متغیرهای محیطی (\`.env\`)
+
+| متغیر | مقدار پیش‌فرض | توضیح |
+| :--- | :--- | :--- |
+| \`BOT_TOKEN\` | *(الزامی)* | توکن دریافتی از \`@BotFather\` |
+| \`ADMIN_IDS\` | *(اختیاری)* | آیدی عددی ادمین‌ها جداشده با کاما (\`123456,789012\`) |
+| \`ACCESS_POLICY\` | \`${config.accessPolicy}\` | \`public\` (همه کاربران) یا \`whitelist\` (فقط ادمین و کاربران مجاز) |
+| \`FORCE_JOIN_CHANNEL\` | *(خالی)* | آیدی کانال عضویت اجباری (مثلاً \`@mychannel\`) |
+| \`BOT_API_MODE\` | \`${config.botApiMode}\` | \`standard\` (۵۰ مگابایت) یا \`local_api\` (۲ گیگابایت) |
+| \`LOCAL_BOT_API_URL\` | *(خالی)* | آدرس سرور Local Bot API (مثلاً \`http://127.0.0.1:8081/bot\`) |
+| \`MAX_FILE_SIZE_MB\` | \`${maxMb}\` | سقف حجم مجاز هر فایل دانلودی به مگابایت |
+| \`DEFAULT_QUALITY\` | \`${config.defaultQuality}\` | کیفیت پیش‌فرض (\`best\` / \`1080\` / \`720\` / \`480\`) |
+| \`AUDIO_FORMAT\` | \`${config.audioFormat}\` | فرمت استخراج صوت (\`mp3\` / \`m4a\` / \`opus\`) |
+| \`MAX_CONCURRENT_DOWNLOADS\` | \`${config.maxConcurrentDownloads}\` | حداکثر تعداد دانلود همزمان برای جلوگیری از فشار روی رم/CPU |
+| \`PROXY_URL\` | *(خالی)* | پروکسی HTTP/SOCKS5 برای دانلود و اتصال به تلگرام |
+| \`COOKIES_FILE\` | \`data/cookies.txt\` | مسیر فایل کوکی برای پلتفرم‌های نیازمند احراز هویت |
+
+---
+
+## ساختار فایل‌های پروژه
+
+\`\`\`text
+${repo}/
+├── install.sh           # نصاب تک‌دستوره تعاملی لینوکس
+├── stardown-cli.sh      # ابزار CLI مدیریت سرور (/usr/local/bin/stardown)
+├── publish-github.sh    # اسکریپت ساخت و انتشار خودکار مخزن روی گیت‌هاب
+├── bot.py               # هسته بات تلگرام، کیبورد انتخاب کیفیت و پنل ادمین
+├── downloader.py        # موتور دانلود ناهمگام مبتنی بر yt-dlp و FFmpeg
+├── config.py            # بارگذاری و اعتبارسنجی تنظیمات از .env
+├── requirements.txt     # وابستگی‌های پایتون (python-telegram-bot + yt-dlp)
+├── Dockerfile           # ایمیج Docker با Python 3.12 و FFmpeg
+├── docker-compose.yml   # پیکربندی اجرای داکری (پشتیبانی از Local Bot API)
+└── .env.example         # الگوی متغیرهای محیطی
+\`\`\`
+
+---
+
+## عیب‌یابی سریع (Troubleshooting)
+
+- **خطای اتصال به تلگرام یا Timeout روی سرورهای محدود**:
+  پروکسی خود را با یک دستور تنظیم کرده و سلامت اتصال را چک کنید:
+  \`\`\`bash
+  stardown proxy socks5://127.0.0.1:1080
+  stardown doctor
+  \`\`\`
+- **خطای یوتیوب (\`Sign in to confirm you're not a bot\`) یا استوری اینستاگرام**:
+  ابتدا \`yt-dlp\` را آپدیت کنید و فایل \`cookies.txt\` مرورگر را وارد نمایید:
+  \`\`\`bash
+  stardown update ytdlp
+  stardown cookies import ~/cookies.txt
+  stardown test "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+  \`\`\`
+- **بررسی سریع خطاهای اخیر بات**:
+  \`\`\`bash
+  stardown logs errors
+  \`\`\`
+
+---
+
+<div align="center">
+
+Repository: [${escapeDoubleQuoted(repoUrl)}](${escapeDoubleQuoted(repoUrl)}) · Powered by [yt-dlp/yt-dlp](https://github.com/yt-dlp/yt-dlp)
+
+</div>
 `;
 }
 
@@ -1222,6 +1844,13 @@ export function generateStardownRepository(config: StardownConfig): GeneratedRep
       summary: 'نصاب تک‌دستوره تعاملی لینوکس (نصب پیش‌نیازها، کلون گیت‌هاب، دریافت توکن تلگرام و ساخت سرویس systemd)',
       executable: true,
       content: generateInstallSh(config),
+    },
+    {
+      path: 'stardown-cli.sh',
+      language: 'bash',
+      summary: 'ابزار خط فرمان حرفه‌ای stardown (منوی تعاملی، doctor، تست لینک، پروکسی، کوکی، پشتیبان‌گیری و آپدیت)',
+      executable: true,
+      content: generateStardownCliSh(config),
     },
     {
       path: 'publish-github.sh',
@@ -1278,7 +1907,7 @@ export function generateStardownRepository(config: StardownConfig): GeneratedRep
     {
       path: 'README.md',
       language: 'markdown',
-      summary: 'مستندات کامل مخزن گیت‌هاب با دستور نصب تک‌خطی و راهنمای مدیریت',
+      summary: 'مستندات جامع و حرفه‌ای گیت‌هاب با جداول CLI، متغیرهای محیطی، داکر و عیب‌یابی',
       content: generateReadme(config),
     },
     {

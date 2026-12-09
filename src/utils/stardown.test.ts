@@ -66,9 +66,14 @@ test('generateStardownRepository produces complete repo reflecting yt-dlp and co
     includeSecretsInEnv: false,
   };
   const files = generateStardownRepository(cfg);
-  assert.equal(files.length, 11);
+  assert.equal(files.length, 12);
 
   const byPath = new Map(files.map((f) => [f.path, f]));
+  const cliSh = byPath.get('stardown-cli.sh');
+  assert.ok(cliSh);
+  assert.equal(cliSh.executable, true);
+  assert.match(cliSh.content, /cmd_doctor/);
+  assert.match(cliSh.content, /cmd_menu/);
   const installSh = byPath.get('install.sh');
   assert.ok(installSh);
   assert.equal(installSh.executable, true);
@@ -154,6 +159,7 @@ test('workspace root contains ready-to-push Stardown files for arimakomi/Stardow
 
   const requiredRootFiles = [
     'install.sh',
+    'stardown-cli.sh',
     'publish-github.sh',
     'bot.py',
     'downloader.py',
@@ -169,9 +175,16 @@ test('workspace root contains ready-to-push Stardown files for arimakomi/Stardow
     assert.equal(fs.existsSync(file), true, `Missing root file: ${file}`);
   }
 
+  const { execFileSync } = await import('node:child_process');
+  const cliHelp = execFileSync('bash', ['stardown-cli.sh', '--help'], { encoding: 'utf8' });
+  assert.match(cliHelp, /doctor/);
+  assert.match(cliHelp, /set-token/);
+  assert.match(cliHelp, /backup/);
+
   const installContent = fs.readFileSync('install.sh', 'utf8');
   assert.match(installContent, /arimakomi/);
   assert.match(installContent, /Stardown/);
+  assert.match(installContent, /stardown-cli\.sh/);
   assert.match(installContent, /https:\/\/github\.com\/yt-dlp\/yt-dlp/);
 
   const readmeContent = fs.readFileSync('README.md', 'utf8');
@@ -179,4 +192,7 @@ test('workspace root contains ready-to-push Stardown files for arimakomi/Stardow
     readmeContent,
     /https:\/\/raw\.githubusercontent\.com\/arimakomi\/Stardown\/main\/install\.sh/
   );
+  assert.match(readmeContent, /stardown doctor/);
+  assert.match(readmeContent, /stardown test/);
+  assert.match(readmeContent, /stardown proxy/);
 });
