@@ -26,6 +26,7 @@ test('validateStardownConfig accepts default config and flags invalid formats', 
     adminIds: 'abc,123',
     forceJoinChannel: 'no_at_sign',
     proxyUrl: 'ftp://invalid-proxy',
+    ytdlpProxyUrl: 'ftp://invalid-ytdlp',
     botApiMode: 'local_api',
     telegramApiId: 'xyz',
     telegramApiHash: 'short',
@@ -36,8 +37,16 @@ test('validateStardownConfig accepts default config and flags invalid formats', 
   assert.ok(invalid.errors.adminIds);
   assert.ok(invalid.errors.forceJoinChannel);
   assert.ok(invalid.errors.proxyUrl);
+  assert.ok(invalid.errors.ytdlpProxyUrl);
   assert.ok(invalid.errors.telegramApiId);
   assert.ok(invalid.errors.telegramApiHash);
+
+  const directYtdlp = validateStardownConfig({
+    ...DEFAULT_STARDOWN_CONFIG,
+    proxyUrl: 'socks5://127.0.0.1:1080',
+    ytdlpProxyUrl: 'direct',
+  });
+  assert.equal(directYtdlp.isValid, true);
 });
 
 test('install command builders reflect custom GitHub username, repo, and branch', () => {
@@ -218,8 +227,14 @@ test('workspace root contains ready-to-push Stardown files for arimakomi/Stardow
   assert.doesNotMatch(cliHelp, /[\u0600-\u06FF]/);
   assert.match(cliHelp, /Usage:/);
   assert.match(cliHelp, /doctor/);
+  assert.match(cliHelp, /settings/);
   assert.match(cliHelp, /set-token/);
   assert.match(cliHelp, /mode \[standard\|local\|status\]/);
+  assert.match(cliHelp, /proxy ytdlp/);
+  assert.match(cliHelp, /quality <best\|1080\|720\|480>/);
+  assert.match(cliHelp, /audio <mp3\|m4a\|opus>/);
+  assert.match(cliHelp, /concurrency <1-12>/);
+  assert.match(cliHelp, /admins/);
   assert.match(cliHelp, /backup/);
   assert.match(cliHelp, /\$EDITOR/);
 
@@ -228,6 +243,27 @@ test('workspace root contains ready-to-push Stardown files for arimakomi/Stardow
   assert.match(botContent, /_normalize_local_api_urls/);
   assert.match(botContent, /bootstrap_retries=-1/);
   assert.doesNotMatch(botContent, /builder\.base_url\(f"\{base\}\/"\)/);
+
+  const downloaderContent = fs.readFileSync('downloader.py', 'utf8');
+  assert.match(downloaderContent, /effective_ytdlp_proxy/);
+
+  const envExampleContent = fs.readFileSync('.env.example', 'utf8');
+  assert.match(envExampleContent, /YTDLP_PROXY_URL=/);
+
+  // Verify Settings.effective_ytdlp_proxy precedence in real Python
+  execFileSync('python3', [
+    '-c',
+    `
+import sys, types
+dotenv_stub = types.ModuleType("dotenv")
+dotenv_stub.load_dotenv = lambda: None
+sys.modules["dotenv"] = dotenv_stub
+import config
+assert config.Settings(proxy_url="socks5://127.0.0.1:1080", ytdlp_proxy_url="socks5://127.0.0.1:40000").effective_ytdlp_proxy == "socks5://127.0.0.1:40000"
+assert config.Settings(proxy_url="socks5://127.0.0.1:1080", ytdlp_proxy_url="").effective_ytdlp_proxy == "socks5://127.0.0.1:1080"
+assert config.Settings(proxy_url="socks5://127.0.0.1:1080", ytdlp_proxy_url="direct").effective_ytdlp_proxy == ""
+`,
+  ]);
 
   const updateHelp = execFileSync('bash', ['update.sh', '--help'], { encoding: 'utf8' });
   assert.doesNotMatch(updateHelp, /[\u0600-\u06FF]/);

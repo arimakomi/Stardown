@@ -130,7 +130,8 @@ collect_telegram_prerequisites() {
   info "Step 3/4 - Telegram Bot Prerequisites"
   echo "  Hint: Get BOT_TOKEN from @BotFather and your numeric ID from @userinfobot."
 
-  read -r -p "HTTP/SOCKS5 proxy URL (optional, e.g. socks5://127.0.0.1:1080, Enter to skip): " proxy_url </dev/tty || true
+  read -r -p "Telegram/Global proxy URL (optional, e.g. socks5://127.0.0.1:1080, Enter to skip): " proxy_url </dev/tty || true
+  read -r -p "Dedicated yt-dlp proxy URL (optional, e.g. socks5://127.0.0.1:40000, 'direct', or Enter to inherit): " ytdlp_proxy_url </dev/tty || true
   local curl_proxy_args=()
   if [[ -n "${proxy_url:-}" ]]; then
     curl_proxy_args=(--proxy "${proxy_url}")
@@ -224,6 +225,7 @@ DEFAULT_QUALITY=1080
 AUDIO_FORMAT=mp3
 MAX_CONCURRENT_DOWNLOADS=3
 PROXY_URL=${proxy_url}
+YTDLP_PROXY_URL=${ytdlp_proxy_url}
 COOKIES_FILE=${INSTALL_DIR}/data/cookies.txt
 DOWNLOAD_DIR=${INSTALL_DIR}/downloads
 GITHUB_REPO=${REPO_USER}/${REPO_NAME}

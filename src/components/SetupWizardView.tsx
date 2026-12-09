@@ -721,29 +721,60 @@ export function SetupWizardView({
                 </div>
               </div>
 
-              <div>
-                <label
-                  htmlFor="proxyUrl"
-                  className="block text-xs font-medium text-slate-700 mb-1.5"
-                >
-                  پروکسی اختیاری برای دانلود و اتصال تلگرام (HTTP / SOCKS5)
-                </label>
-                <input
-                  id="proxyUrl"
-                  type="text"
-                  dir="ltr"
-                  value={config.proxyUrl}
-                  onChange={(e) => onChange('proxyUrl', e.target.value)}
-                  placeholder="socks5://127.0.0.1:1080"
-                  className={`w-full max-w-md rounded-lg border px-3 py-2 text-sm font-mono text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-sky-600/20 focus:border-sky-600 ${
-                    validation.errors.proxyUrl ? 'border-red-500' : 'border-slate-300'
-                  }`}
-                />
-                {validation.errors.proxyUrl && (
-                  <p role="alert" className="mt-1 text-xs text-red-600">
-                    {validation.errors.proxyUrl}
-                  </p>
-                )}
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="proxyUrl"
+                    className="block text-xs font-medium text-slate-700 mb-1.5"
+                  >
+                    پروکسی تلگرام / عمومی (PROXY_URL — اختیاری)
+                  </label>
+                  <input
+                    id="proxyUrl"
+                    type="text"
+                    dir="ltr"
+                    value={config.proxyUrl}
+                    onChange={(e) => onChange('proxyUrl', e.target.value)}
+                    placeholder="socks5://127.0.0.1:1080"
+                    className={`w-full rounded-lg border px-3 py-2 text-sm font-mono text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-sky-600/20 focus:border-sky-600 ${
+                      validation.errors.proxyUrl ? 'border-red-500' : 'border-slate-300'
+                    }`}
+                  />
+                  {validation.errors.proxyUrl && (
+                    <p role="alert" className="mt-1 text-xs text-red-600">
+                      {validation.errors.proxyUrl}
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="ytdlpProxyUrl"
+                    className="block text-xs font-medium text-slate-700 mb-1.5"
+                  >
+                    پروکسی اختصاصی yt-dlp (YTDLP_PROXY_URL — اختیاری)
+                  </label>
+                  <input
+                    id="ytdlpProxyUrl"
+                    type="text"
+                    dir="ltr"
+                    value={config.ytdlpProxyUrl}
+                    onChange={(e) => onChange('ytdlpProxyUrl', e.target.value)}
+                    placeholder="socks5://127.0.0.1:40000 (یا direct)"
+                    className={`w-full rounded-lg border px-3 py-2 text-sm font-mono text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-sky-600/20 focus:border-sky-600 ${
+                      validation.errors.ytdlpProxyUrl ? 'border-red-500' : 'border-slate-300'
+                    }`}
+                  />
+                  {validation.errors.ytdlpProxyUrl ? (
+                    <p role="alert" className="mt-1 text-xs text-red-600">
+                      {validation.errors.ytdlpProxyUrl}
+                    </p>
+                  ) : (
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      خالی = استفاده از پروکسی عمومی · مقدار <code dir="ltr" className="font-mono">direct</code> = دانلود مستقیم بدون پروکسی
+                    </p>
+                  )}
+                </div>
               </div>
 
               <div className="flex flex-col gap-3 pt-1">

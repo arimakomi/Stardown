@@ -55,8 +55,8 @@ class StardownExtractor:
             "concurrent_fragment_downloads": 4,
             "socket_timeout": 30,
         }
-        if self.settings.proxy_url:
-            opts["proxy"] = self.settings.proxy_url
+        if self.settings.effective_ytdlp_proxy:
+            opts["proxy"] = self.settings.effective_ytdlp_proxy
         if True and self.settings.cookies_file.exists() and self.settings.cookies_file.stat().st_size > 16:
             opts["cookiefile"] = str(self.settings.cookies_file)
         return opts

@@ -25,6 +25,7 @@ export interface StardownConfig {
   audioFormat: AudioFormat;
   maxConcurrentDownloads: number;
   proxyUrl: string;
+  ytdlpProxyUrl: string;
   enableCookies: boolean;
   autoUpdateYtDlp: boolean;
   includeSecretsInEnv: boolean;
@@ -54,6 +55,7 @@ export const DEFAULT_STARDOWN_CONFIG: StardownConfig = {
   audioFormat: 'mp3',
   maxConcurrentDownloads: 3,
   proxyUrl: '',
+  ytdlpProxyUrl: '',
   enableCookies: true,
   autoUpdateYtDlp: true,
   includeSecretsInEnv: false,
@@ -133,6 +135,11 @@ export function validateStardownConfig(config: StardownConfig): ValidationResult
   const proxy = config.proxyUrl.trim();
   if (proxy && !PROXY_RE.test(proxy)) {
     errors.proxyUrl = 'آدرس پروکسی باید با http://، https:// یا socks5:// شروع شود.';
+  }
+
+  const ytdlpProxy = config.ytdlpProxyUrl.trim();
+  if (ytdlpProxy && ytdlpProxy.toLowerCase() !== 'direct' && !PROXY_RE.test(ytdlpProxy)) {
+    errors.ytdlpProxyUrl = 'پروکسی yt-dlp باید با http://، https://، socks5:// شروع شود یا مقدار direct داشته باشد.';
   }
 
   if (config.maxConcurrentDownloads < 1 || config.maxConcurrentDownloads > 12) {

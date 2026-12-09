@@ -98,19 +98,31 @@ bash <(wget -qO- https://raw.githubusercontent.com/arimakomi/Stardown/main/updat
 
 | دستور CLI | عملکرد |
 | :--- | :--- |
-| `stardown` یا `stardown menu` | باز کردن منوی تعاملی مدیریت بات روی ترمینال |
-| `stardown doctor` | بررسی سلامت ۸ بخش: سرویس، پایتون، `yt-dlp`، `FFmpeg`، امنیت `.env`، کوکی‌ها، فضای دیسک و تست زنده API تلگرام |
-| `stardown test <URL>` | تست استخراج و بررسی لینک با موتور `yt-dlp` و پروکسی/کوکی فعلی سرور |
+| `stardown` یا `stardown menu` | باز کردن منوی تعاملی مدیریت سرور و زیرمنوی کامل تنظیمات |
+| `stardown settings` | نمایش کامل تنظیمات فعال سرور (با مخفی‌سازی امن توکن) |
+| `stardown doctor` | بررسی سلامت ۹ بخش: سرویس، پایتون، `yt-dlp`، `FFmpeg`، امنیت `.env`، کوکی‌ها، دیسک، پروکسی `yt-dlp` و API تلگرام |
+| `stardown test <URL>` | تست استخراج و بررسی لینک با موتور `yt-dlp` و پروکسی اختصاصی/کوکی فعلی |
 | `stardown status` | نمایش وضعیت سرویس `stardown.service` و مصرف حافظه |
 | `stardown logs [N\|errors]` | مشاهده زنده لاگ‌ها (یا فقط خطاها با `stardown logs errors`) |
 | `stardown start \| stop \| restart` | شروع، توقف یا راه‌اندازی مجدد سرویس بات |
+| `stardown mode [standard\|local\|status]` | جابه‌جایی سریع بین API استاندارد (۵۰ مگابایت) و Local Bot API (۲ گیگابایت با داکر) |
+| `stardown proxy [show\|set <url>\|off]` | تنظیم یا غیرفعال‌سازی پروکسی عمومی/تلگرام |
+| `stardown proxy ytdlp <url\|direct\|off>` | اتصال پروکسی اختصاصی فقط برای `yt-dlp` (مثلاً `socks5://127.0.0.1:40000`) یا حالت `direct` |
+| `stardown proxy telegram <url\|off>` | تنظیم پروکسی اختصاصی فقط برای اتصال تلگرام |
+| `stardown proxy test` | تست زنده اتصال هر دو پروکسی تلگرام و `yt-dlp` |
+| `stardown quality <best\|1080\|720\|480>` | تغییر کیفیت پیش‌فرض دانلود ویدئو |
+| `stardown audio <mp3\|m4a\|opus>` | تغییر فرمت پیش‌فرض استخراج صوت |
+| `stardown concurrency <1-12>` | تنظیم حداکثر تعداد دانلود همزمان |
+| `stardown access <public\|whitelist>` | تغییر سیاست دسترسی کاربران بات |
+| `stardown channel <@username\|off>` | تنظیم یا حذف کانال عضویت اجباری |
+| `stardown admins [show\|add <id>\|remove <id>]` | افزودن یا حذف آیدی عددی ادمین‌ها بدون نیاز به ویرایش دستی |
 | `stardown set-token` | تغییر توکن بات تلگرام، اعتبارسنجی آنلاین با `getMe` و ری‌استارت خودکار |
-| `stardown proxy [url\|off\|show]` | تنظیم سریع پروکسی (مثلاً `stardown proxy socks5://127.0.0.1:1080`) یا غیرفعال‌سازی آن |
+| `stardown set <KEY> <VALUE>` | تغییر مستقیم هر متغیر داخل `.env` با ری‌استارت خودکار |
 | `stardown cookies [status\|import <file>\|edit\|clear]` | مدیریت و واردسازی امن فایل `cookies.txt` |
 | `stardown update [all\|bot\|ytdlp]` | بروزرسانی سورس Stardown از گیت‌هاب، ابزار CLI و آخرین نسخه `yt-dlp` |
 | `stardown backup [dir]` | تهیه نسخه پشتیبان فشرده (`chmod 600`) از `.env` و `cookies.txt` |
 | `stardown clean` | پاک‌سازی فایل‌های موقت دانلود و آزادسازی فضای دیسک |
-| `stardown config` | ویرایش مستقیم فایل `.env` و ری‌استارت خودکار |
+| `stardown config [show\|edit]` | نمایش تنظیمات یا ویرایش مستقیم فایل `.env` |
 | `stardown version` | نمایش نسخه Stardown، پایتون، `yt-dlp` و `FFmpeg` |
 | `stardown uninstall [--yes]` | حذف کامل سرویس، Cron، ابزار CLI و پوشه `/opt/stardown` |
 
@@ -156,7 +168,8 @@ docker compose up -d --build
 | `DEFAULT_QUALITY` | `1080` | کیفیت پیش‌فرض (`best` / `1080` / `720` / `480`) |
 | `AUDIO_FORMAT` | `mp3` | فرمت استخراج صوت (`mp3` / `m4a` / `opus`) |
 | `MAX_CONCURRENT_DOWNLOADS` | `3` | حداکثر تعداد دانلود همزمان برای جلوگیری از فشار روی رم/CPU |
-| `PROXY_URL` | *(خالی)* | پروکسی HTTP/SOCKS5 برای دانلود و اتصال به تلگرام |
+| `PROXY_URL` | *(خالی)* | پروکسی HTTP/SOCKS5 برای تلگرام (و پیش‌فرض دانلود در صورت خالی بودن `YTDLP_PROXY_URL`) |
+| `YTDLP_PROXY_URL` | *(خالی)* | پروکسی اختصاصی فقط برای `yt-dlp` (مقدار `direct` برای دانلود مستقیم و دور زدن `PROXY_URL`) |
 | `COOKIES_FILE` | `data/cookies.txt` | مسیر فایل کوکی برای پلتفرم‌های نیازمند احراز هویت |
 
 ---

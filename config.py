@@ -34,8 +34,16 @@ class Settings:
     audio_format: str = "mp3"
     max_concurrent_downloads: int = 3
     proxy_url: str = ""
+    ytdlp_proxy_url: str = ""
     cookies_file: Path = Path("data/cookies.txt")
     download_dir: Path = Path("downloads")
+
+    @property
+    def effective_ytdlp_proxy(self) -> str:
+        raw = self.ytdlp_proxy_url.strip()
+        if raw.lower() in {"direct", "none", "off"}:
+            return ""
+        return raw or self.proxy_url.strip()
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -63,6 +71,7 @@ class Settings:
             audio_format=os.getenv("AUDIO_FORMAT", "mp3").strip().lower(),
             max_concurrent_downloads=max(1, int(os.getenv("MAX_CONCURRENT_DOWNLOADS", "3"))),
             proxy_url=os.getenv("PROXY_URL", "").strip(),
+            ytdlp_proxy_url=os.getenv("YTDLP_PROXY_URL", "").strip(),
             cookies_file=cookies_file,
             download_dir=download_dir,
         )

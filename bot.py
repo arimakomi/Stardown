@@ -125,7 +125,8 @@ class StardownBot:
             f"• مجموع دانلودهای موفق این نشست: {self.total_downloads}\n"
             f"• حالت API تلگرام: {self.settings.bot_api_mode} (سقف {self.settings.max_file_size_mb} MB)\n"
             f"• دانلود همزمان مجاز: {self.settings.max_concurrent_downloads}\n"
-            f"• وضعیت پروکسی: {'فعال' if self.settings.proxy_url else 'غیرفعال'}"
+            f"• پروکسی تلگرام: {'فعال' if self.settings.proxy_url else 'مستقیم'}\n"
+            f"• پروکسی yt-dlp: {'فعال' if self.settings.effective_ytdlp_proxy else 'مستقیم'}"
         )
 
     async def cmd_allow(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

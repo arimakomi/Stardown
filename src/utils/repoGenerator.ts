@@ -159,7 +159,8 @@ collect_telegram_prerequisites() {
   info "Step 3/4 - Telegram Bot Prerequisites"
   echo "  Hint: Get BOT_TOKEN from @BotFather and your numeric ID from @userinfobot."
 
-  read -r -p "HTTP/SOCKS5 proxy URL (optional, e.g. socks5://127.0.0.1:1080, Enter to skip): " proxy_url </dev/tty || true
+  read -r -p "Telegram/Global proxy URL (optional, e.g. socks5://127.0.0.1:1080, Enter to skip): " proxy_url </dev/tty || true
+  read -r -p "Dedicated yt-dlp proxy URL (optional, e.g. socks5://127.0.0.1:40000, 'direct', or Enter to inherit): " ytdlp_proxy_url </dev/tty || true
   local curl_proxy_args=()
   if [[ -n "\${proxy_url:-}" ]]; then
     curl_proxy_args=(--proxy "\${proxy_url}")
@@ -253,6 +254,7 @@ DEFAULT_QUALITY=${config.defaultQuality}
 AUDIO_FORMAT=${config.audioFormat}
 MAX_CONCURRENT_DOWNLOADS=${config.maxConcurrentDownloads}
 PROXY_URL=\${proxy_url}
+YTDLP_PROXY_URL=\${ytdlp_proxy_url}
 COOKIES_FILE=\${INSTALL_DIR}/data/cookies.txt
 DOWNLOAD_DIR=\${INSTALL_DIR}/downloads
 GITHUB_REPO=\${REPO_USER}/\${REPO_NAME}
@@ -414,6 +416,28 @@ restart_service_quiet() {
   fi
 }
 
+get_effective_ytdlp_proxy() {
+  local ytdlp_p global_p
+  ytdlp_p="\$(get_env_val YTDLP_PROXY_URL)"
+  global_p="\$(get_env_val PROXY_URL)"
+  case "\${ytdlp_p,,}" in
+    direct|none|off) echo "" ;;
+    "")              echo "\${global_p}" ;;
+    *)               echo "\${ytdlp_p}" ;;
+  esac
+}
+
+mask_secret() {
+  local val="\${1:-}"
+  if [[ -z "\${val}" ]]; then
+    echo "(empty)"
+  elif [[ \${#val} -le 10 ]]; then
+    echo "********"
+  else
+    echo "\${val:0:6}...***...\${val: -4}"
+  fi
+}
+
 cmd_help() {
   echo -e "\${CYAN}\${BOLD}Stardown CLI\${NC} - Telegram yt-dlp Bot Server Manager"
   echo ""
@@ -427,15 +451,26 @@ cmd_help() {
   echo "  run                                 Run bot in foreground for direct debugging"
   echo ""
   echo -e "\${BOLD}Diagnostics & Testing:\${NC}"
-  echo "  doctor                              Run 8-point health check (service, yt-dlp, FFmpeg, disk, Telegram API)"
-  echo "  test <URL>                          Test URL extraction using Stardown yt-dlp, proxy, and cookies"
+  echo "  doctor                              Run 9-point health check (service, yt-dlp, FFmpeg, proxies, Telegram API)"
+  echo "  test <URL>                          Test URL extraction using Stardown yt-dlp, yt-dlp proxy, and cookies"
   echo "  version                             Show Stardown commit, Python, yt-dlp, and FFmpeg versions"
   echo ""
-  echo -e "\${BOLD}Configuration:\${NC}"
-  echo '  config                              Edit .env in $EDITOR and restart service'
+  echo -e "\${BOLD}Configuration & Settings:\${NC}"
+  echo "  settings                            Display all current settings (secrets masked)"
+  echo '  config [show|edit]                  Show settings or edit raw .env in $EDITOR and restart'
+  echo "  set <KEY> <VALUE>                   Set any .env key safely (chmod 600) and restart"
   echo "  set-token                           Update BOT_TOKEN with live Telegram getMe verification"
   echo "  mode [standard|local|status]        Switch between Standard API (50MB) & Local Bot API (2GB)"
-  echo "  proxy [url|off|show]                Show, set, or disable HTTP/SOCKS5 proxy"
+  echo "  proxy [show|set <url>|off]          Show, set, or disable Telegram/global proxy"
+  echo "  proxy ytdlp <url|off|direct>        Set dedicated proxy ONLY for yt-dlp (or 'direct' to bypass global)"
+  echo "  proxy telegram <url|off>            Set or disable proxy ONLY for Telegram Bot API"
+  echo "  proxy test                          Test live connectivity for both Telegram & yt-dlp proxies"
+  echo "  quality <best|1080|720|480>         Set default video quality"
+  echo "  audio <mp3|m4a|opus>                Set audio extraction format"
+  echo "  concurrency <1-12>                  Set maximum concurrent downloads"
+  echo "  access <public|whitelist>           Set user access policy"
+  echo "  channel <@username|off>             Set or disable force-join Telegram channel"
+  echo "  admins [show|add <id>|remove <id>]  Manage admin Telegram user IDs"
   echo "  cookies [status|import|edit|clear]  Manage cookies.txt for Instagram/YouTube"
   echo ""
   echo -e "\${BOLD}Maintenance:\${NC}"
@@ -571,6 +606,20 @@ cmd_doctor() {
     fi
   fi
 
+  # 9. yt-dlp proxy connectivity check
+  local eff_ytdlp_proxy
+  eff_ytdlp_proxy="\$(get_effective_ytdlp_proxy)"
+  if [[ -n "\${eff_ytdlp_proxy}" ]]; then
+    if curl -fsSL --max-time 10 --proxy "\${eff_ytdlp_proxy}" "https://www.youtube.com/robots.txt" >/dev/null 2>&1; then
+      ok "yt-dlp proxy reachable (\${eff_ytdlp_proxy})."
+    else
+      err "yt-dlp proxy (\${eff_ytdlp_proxy}) failed connectivity test! Update with: stardown proxy ytdlp <url|off>"
+      issues=\$((issues + 1))
+    fi
+  else
+    info "yt-dlp proxy: direct (no proxy). Set one anytime with: stardown proxy ytdlp socks5://..."
+  fi
+
   echo ""
   if [[ "\${issues}" -eq 0 ]]; then
     echo -e "\${GREEN}\${BOLD}Result: All Stardown checks passed (0 issues).\${NC}"
@@ -591,13 +640,13 @@ cmd_test() {
     exit 1
   fi
 
-  local proxy
-  proxy="\$(get_env_val PROXY_URL)"
+  local ytdlp_proxy
+  ytdlp_proxy="\$(get_effective_ytdlp_proxy)"
   local args=(--no-playlist --skip-download --print "Extractor: %(extractor_key)s | Title: %(title)s | Uploader: %(uploader)s | Duration: %(duration_string)s")
-  [[ -n "\${proxy}" ]] && args+=(--proxy "\${proxy}")
+  [[ -n "\${ytdlp_proxy}" ]] && args+=(--proxy "\${ytdlp_proxy}")
   [[ -f "\${COOKIES_FILE}" && -s "\${COOKIES_FILE}" ]] && args+=(--cookies "\${COOKIES_FILE}")
 
-  info "Probing URL with Stardown yt-dlp, proxy, and cookies..."
+  info "Probing URL with Stardown yt-dlp (proxy=\${ytdlp_proxy:-direct})..."
   "\${VENV_DIR}/bin/yt-dlp" "\${args[@]}" "\${url}"
   ok "URL probe succeeded."
 }
@@ -707,32 +756,329 @@ cmd_mode() {
   esac
 }
 
+validate_proxy_url() {
+  local url="\${1:-}"
+  [[ "\${url}" =~ ^(https?|socks5h?)://[^[:space:]]+$ ]]
+}
+
 cmd_proxy() {
   local action="\${1:-show}"
+  local arg2="\${2:-}"
   case "\${action}" in
-    show)
-      local current
-      current="\$(get_env_val PROXY_URL)"
-      if [[ -n "\${current}" ]]; then
-        info "Current proxy: \${current}"
+    show|status)
+      local tg_proxy ytdlp_raw eff_ytdlp
+      tg_proxy="\$(get_env_val PROXY_URL)"
+      ytdlp_raw="\$(get_env_val YTDLP_PROXY_URL)"
+      eff_ytdlp="\$(get_effective_ytdlp_proxy)"
+
+      echo -e "\${CYAN}\${BOLD}Stardown Proxy Configuration\${NC}"
+      echo "  Telegram / Global (PROXY_URL)   : \${tg_proxy:-direct (disabled)}"
+      if [[ -z "\${ytdlp_raw}" ]]; then
+        echo "  yt-dlp Dedicated (YTDLP_PROXY)  : (inherits global -> \${eff_ytdlp:-direct})"
+      elif [[ "\${ytdlp_raw,,}" == "direct" || "\${ytdlp_raw,,}" == "none" || "\${ytdlp_raw,,}" == "off" ]]; then
+        echo "  yt-dlp Dedicated (YTDLP_PROXY)  : direct (explicitly bypassing global proxy)"
       else
-        info "Proxy is currently disabled."
+        echo "  yt-dlp Dedicated (YTDLP_PROXY)  : \${ytdlp_raw}"
       fi
+      ;;
+    ytdlp|yt-dlp|downloader)
+      if [[ -z "\${arg2}" || "\${arg2}" == "show" ]]; then
+        local ytdlp_raw eff_ytdlp
+        ytdlp_raw="\$(get_env_val YTDLP_PROXY_URL)"
+        eff_ytdlp="\$(get_effective_ytdlp_proxy)"
+        info "yt-dlp proxy setting: \${ytdlp_raw:-(inherit)} | effective: \${eff_ytdlp:-direct}"
+        return 0
+      fi
+      require_root_if_needed "proxy" "ytdlp" "\${arg2}"
+      case "\${arg2}" in
+        off|clear|inherit)
+          set_env_val "YTDLP_PROXY_URL" ""
+          ok "Dedicated yt-dlp proxy cleared (now inherits global PROXY_URL or direct)."
+          restart_service_quiet
+          ;;
+        direct|none)
+          set_env_val "YTDLP_PROXY_URL" "direct"
+          ok "yt-dlp set to direct mode (bypasses Telegram PROXY_URL)."
+          restart_service_quiet
+          ;;
+        *)
+          if ! validate_proxy_url "\${arg2}"; then
+            err "Invalid yt-dlp proxy URL. Supported: http://, https://, socks5://, socks5h://, 'direct', or 'off'."
+            exit 1
+          fi
+          set_env_val "YTDLP_PROXY_URL" "\${arg2}"
+          ok "Dedicated yt-dlp proxy set to \${arg2}."
+          restart_service_quiet
+          ;;
+      esac
+      ;;
+    telegram|tg)
+      if [[ -z "\${arg2}" || "\${arg2}" == "show" ]]; then
+        local tg_proxy
+        tg_proxy="\$(get_env_val PROXY_URL)"
+        info "Telegram proxy (PROXY_URL): \${tg_proxy:-direct (disabled)}"
+        return 0
+      fi
+      require_root_if_needed "proxy" "telegram" "\${arg2}"
+      case "\${arg2}" in
+        off|disable|clear|direct)
+          set_env_val "PROXY_URL" ""
+          ok "Telegram proxy disabled."
+          restart_service_quiet
+          ;;
+        *)
+          if ! validate_proxy_url "\${arg2}"; then
+            err "Invalid Telegram proxy URL. Supported: http://, https://, socks5://, socks5h://, or 'off'."
+            exit 1
+          fi
+          set_env_val "PROXY_URL" "\${arg2}"
+          ok "Telegram proxy set to \${arg2}."
+          restart_service_quiet
+          ;;
+      esac
+      ;;
+    test)
+      local tg_proxy eff_ytdlp
+      tg_proxy="\$(get_env_val PROXY_URL)"
+      eff_ytdlp="\$(get_effective_ytdlp_proxy)"
+      info "Testing Telegram API reachability (proxy=\${tg_proxy:-direct})..."
+      local tg_args=(-fsSL --max-time 10)
+      [[ -n "\${tg_proxy}" ]] && tg_args+=(--proxy "\${tg_proxy}")
+      if curl "\${tg_args[@]}" "https://api.telegram.org" >/dev/null 2>&1; then
+        ok "Telegram API reachable."
+      else
+        err "Telegram API unreachable via \${tg_proxy:-direct}."
+      fi
+
+      info "Testing yt-dlp target reachability (youtube.com, proxy=\${eff_ytdlp:-direct})..."
+      local yt_args=(-fsSL --max-time 10)
+      [[ -n "\${eff_ytdlp}" ]] && yt_args+=(--proxy "\${eff_ytdlp}")
+      if curl "\${yt_args[@]}" "https://www.youtube.com/robots.txt" >/dev/null 2>&1; then
+        ok "yt-dlp proxy connectivity succeeded."
+      else
+        err "yt-dlp target unreachable via \${eff_ytdlp:-direct}."
+      fi
+      ;;
+    set)
+      if [[ -z "\${arg2}" ]] || ! validate_proxy_url "\${arg2}"; then
+        err "Usage: stardown proxy set <http://|https://|socks5://...>"
+        exit 1
+      fi
+      require_root_if_needed "proxy" "set" "\${arg2}"
+      set_env_val "PROXY_URL" "\${arg2}"
+      ok "Global/Telegram proxy set to \${arg2}."
+      restart_service_quiet
       ;;
     off|disable|clear)
       require_root_if_needed "proxy" "off"
       set_env_val "PROXY_URL" ""
-      ok "Proxy disabled."
+      set_env_val "YTDLP_PROXY_URL" ""
+      ok "All proxies (Telegram & yt-dlp) disabled."
       restart_service_quiet
       ;;
     http://*|https://*|socks5://*|socks5h://*)
       require_root_if_needed "proxy" "\${action}"
       set_env_val "PROXY_URL" "\${action}"
-      ok "Proxy set to \${action}."
+      ok "Global/Telegram proxy set to \${action}."
       restart_service_quiet
       ;;
     *)
-      err "Invalid proxy argument. Examples: stardown proxy socks5://127.0.0.1:1080 | stardown proxy off | stardown proxy show"
+      err "Invalid proxy command."
+      echo "Examples:"
+      echo "  stardown proxy show"
+      echo "  stardown proxy socks5://127.0.0.1:1080"
+      echo "  stardown proxy ytdlp socks5://127.0.0.1:40000"
+      echo "  stardown proxy ytdlp direct"
+      echo "  stardown proxy ytdlp off"
+      echo "  stardown proxy telegram socks5://127.0.0.1:1080"
+      echo "  stardown proxy test"
+      echo "  stardown proxy off"
+      exit 1
+      ;;
+  esac
+}
+
+cmd_settings() {
+  local token api_mode max_mb local_url tg_proxy ytdlp_raw eff_ytdlp quality audio_fmt conc access_pol admins allowed channel
+  token="\$(get_env_val BOT_TOKEN)"
+  api_mode="\$(get_env_val BOT_API_MODE)"
+  max_mb="\$(get_env_val MAX_FILE_SIZE_MB)"
+  local_url="\$(get_env_val LOCAL_BOT_API_URL)"
+  tg_proxy="\$(get_env_val PROXY_URL)"
+  ytdlp_raw="\$(get_env_val YTDLP_PROXY_URL)"
+  eff_ytdlp="\$(get_effective_ytdlp_proxy)"
+  quality="\$(get_env_val DEFAULT_QUALITY)"
+  audio_fmt="\$(get_env_val AUDIO_FORMAT)"
+  conc="\$(get_env_val MAX_CONCURRENT_DOWNLOADS)"
+  access_pol="\$(get_env_val ACCESS_POLICY)"
+  admins="\$(get_env_val ADMIN_IDS)"
+  allowed="\$(get_env_val ALLOWED_IDS)"
+  channel="\$(get_env_val FORCE_JOIN_CHANNEL)"
+
+  local cookie_status="empty"
+  if [[ -f "\${COOKIES_FILE}" && -s "\${COOKIES_FILE}" ]]; then
+    cookie_status="active (\$(grep -cvE '^(#|\$)' "\${COOKIES_FILE}" || true) entries)"
+  fi
+
+  echo -e "\${CYAN}\${BOLD}=== Stardown Active Settings (\${ENV_FILE}) ===\${NC}"
+  echo "  BOT_TOKEN                 : \$(mask_secret "\${token}")"
+  echo "  BOT_API_MODE              : \${api_mode:-standard} (max \${max_mb:-50} MB)"
+  [[ -n "\${local_url}" ]] && echo "  LOCAL_BOT_API_URL         : \${local_url}"
+  echo "  PROXY_URL (Telegram)      : \${tg_proxy:-direct (disabled)}"
+  echo "  YTDLP_PROXY_URL (yt-dlp)  : \${ytdlp_raw:-(inherit -> \${eff_ytdlp:-direct})}"
+  echo "  DEFAULT_QUALITY           : \${quality:-1080}"
+  echo "  AUDIO_FORMAT              : \${audio_fmt:-mp3}"
+  echo "  MAX_CONCURRENT_DOWNLOADS  : \${conc:-3}"
+  echo "  ACCESS_POLICY             : \${access_pol:-public}"
+  echo "  ADMIN_IDS                 : \${admins:-(none)}"
+  [[ -n "\${allowed}" ]] && echo "  ALLOWED_IDS               : \${allowed}"
+  echo "  FORCE_JOIN_CHANNEL        : \${channel:-(disabled)}"
+  echo "  COOKIES_FILE              : \${cookie_status}"
+}
+
+cmd_set() {
+  local key="\${1:-}"
+  local val="\${2:-}"
+  if [[ -z "\${key}" || ! "\${key}" =~ ^[A-Z][A-Z0-9_]*$ ]]; then
+    err "Usage: stardown set <ENV_KEY> <VALUE>  (e.g. stardown set DEFAULT_QUALITY 720)"
+    exit 1
+  fi
+  require_root_if_needed "set" "\${key}" "\${val}"
+  set_env_val "\${key}" "\${val}"
+  ok "Updated \${key} in \${ENV_FILE}."
+  restart_service_quiet
+}
+
+cmd_quality() {
+  local q="\${1:-}"
+  case "\${q}" in
+    best|1080|720|480)
+      require_root_if_needed "quality" "\${q}"
+      set_env_val "DEFAULT_QUALITY" "\${q}"
+      ok "Default video quality set to \${q}."
+      restart_service_quiet
+      ;;
+    *)
+      err "Usage: stardown quality <best|1080|720|480>  (current: \$(get_env_val DEFAULT_QUALITY))"
+      exit 1
+      ;;
+  esac
+}
+
+cmd_audio() {
+  local fmt="\${1:-}"
+  case "\${fmt}" in
+    mp3|m4a|opus)
+      require_root_if_needed "audio" "\${fmt}"
+      set_env_val "AUDIO_FORMAT" "\${fmt}"
+      ok "Audio extraction format set to \${fmt}."
+      restart_service_quiet
+      ;;
+    *)
+      err "Usage: stardown audio <mp3|m4a|opus>  (current: \$(get_env_val AUDIO_FORMAT))"
+      exit 1
+      ;;
+  esac
+}
+
+cmd_concurrency() {
+  local num="\${1:-}"
+  if [[ ! "\${num}" =~ ^[0-9]+$ ]] || [[ "\${num}" -lt 1 || "\${num}" -gt 12 ]]; then
+    err "Usage: stardown concurrency <1-12>  (current: \$(get_env_val MAX_CONCURRENT_DOWNLOADS))"
+    exit 1
+  fi
+  require_root_if_needed "concurrency" "\${num}"
+  set_env_val "MAX_CONCURRENT_DOWNLOADS" "\${num}"
+  ok "Max concurrent downloads set to \${num}."
+  restart_service_quiet
+}
+
+cmd_access() {
+  local policy="\${1:-}"
+  case "\${policy}" in
+    public|whitelist)
+      require_root_if_needed "access" "\${policy}"
+      set_env_val "ACCESS_POLICY" "\${policy}"
+      ok "Access policy set to \${policy}."
+      restart_service_quiet
+      ;;
+    *)
+      err "Usage: stardown access <public|whitelist>  (current: \$(get_env_val ACCESS_POLICY))"
+      exit 1
+      ;;
+  esac
+}
+
+cmd_channel() {
+  local ch="\${1:-}"
+  if [[ -z "\${ch}" ]]; then
+    info "Force-join channel: \$(get_env_val FORCE_JOIN_CHANNEL || echo '(disabled)')"
+    return 0
+  fi
+  require_root_if_needed "channel" "\${ch}"
+  if [[ "\${ch}" == "off" || "\${ch}" == "none" || "\${ch}" == "clear" ]]; then
+    set_env_val "FORCE_JOIN_CHANNEL" ""
+    ok "Force-join channel disabled."
+    restart_service_quiet
+    return 0
+  fi
+  if [[ ! "\${ch}" =~ ^@[A-Za-z][A-Za-z0-9_]{3,31}$ ]]; then
+    err "Channel must start with @ (e.g. @mychannel) or use 'off' to disable."
+    exit 1
+  fi
+  set_env_val "FORCE_JOIN_CHANNEL" "\${ch}"
+  ok "Force-join channel set to \${ch}."
+  restart_service_quiet
+}
+
+cmd_admins() {
+  local sub="\${1:-show}"
+  local val="\${2:-}"
+  local current
+  current="\$(get_env_val ADMIN_IDS)"
+  case "\${sub}" in
+    show|list)
+      info "Configured ADMIN_IDS: \${current:-(none)}"
+      ;;
+    add)
+      if [[ ! "\${val}" =~ ^[0-9]{5,15}$ ]]; then
+        err "Usage: stardown admins add <numeric_telegram_id>"
+        exit 1
+      fi
+      require_root_if_needed "admins" "add" "\${val}"
+      if [[ ",\${current}," == *",\${val},"* ]]; then
+        info "Admin \${val} is already present."
+        return 0
+      fi
+      local updated="\${current:+\${current},}\${val}"
+      set_env_val "ADMIN_IDS" "\${updated}"
+      ok "Added admin \${val}. Current admins: \${updated}"
+      restart_service_quiet
+      ;;
+    remove|rm)
+      if [[ ! "\${val}" =~ ^[0-9]{5,15}$ ]]; then
+        err "Usage: stardown admins remove <numeric_telegram_id>"
+        exit 1
+      fi
+      require_root_if_needed "admins" "remove" "\${val}"
+      local updated
+      updated="\$(echo "\${current}" | tr ',' '\\n' | grep -vx "\${val}" | paste -sd',' - || true)"
+      set_env_val "ADMIN_IDS" "\${updated}"
+      ok "Removed admin \${val}. Current admins: \${updated:-(none)}"
+      restart_service_quiet
+      ;;
+    set)
+      if [[ ! "\${val}" =~ ^[0-9]{5,15}(,[0-9]{5,15})*$ ]]; then
+        err "Usage: stardown admins set <id1,id2,...>"
+        exit 1
+      fi
+      require_root_if_needed "admins" "set" "\${val}"
+      set_env_val "ADMIN_IDS" "\${val}"
+      ok "ADMIN_IDS set to \${val}."
+      restart_service_quiet
+      ;;
+    *)
+      err "Usage: stardown admins {show|add <id>|remove <id>|set <id1,id2>}"
       exit 1
       ;;
   esac
@@ -865,15 +1211,66 @@ cmd_uninstall() {
   ok "Stardown has been completely uninstalled."
 }
 
+cmd_settings_menu() {
+  while true; do
+    echo ""
+    echo -e "\${CYAN}\${BOLD}+------------------------------------------------------+ \${NC}"
+    echo -e "\${CYAN}\${BOLD}|          Stardown CLI - Settings & Proxies           | \${NC}"
+    echo -e "\${CYAN}\${BOLD}+------------------------------------------------------+ \${NC}"
+    echo "  1) Show all settings (settings)     7) Default quality (best/1080/720/480)"
+    echo "  2) Telegram/global proxy            8) Audio format (mp3/m4a/opus)"
+    echo "  3) Dedicated yt-dlp proxy           9) Max concurrent downloads (1-12)"
+    echo "  4) Test proxy connections          10) Access policy & force-join channel"
+    echo "  5) API Mode (50MB vs 2GB Local)    11) Manage admin IDs"
+    echo "  6) Update bot token (set-token)    12) Manage cookies.txt / Edit raw .env"
+    echo "  0) Back to main menu"
+    echo ""
+    read -r -p "Select a setting [0-12]: " s_choice || break
+    case "\${s_choice}" in
+      1) cmd_settings || true ;;
+      2) read -r -p "Telegram/Global Proxy URL (or 'off'): " p && cmd_proxy telegram "\${p}" || true ;;
+      3) read -r -p "Dedicated yt-dlp Proxy URL ('socks5://...', 'direct', or 'off'): " yp && cmd_proxy ytdlp "\${yp}" || true ;;
+      4) cmd_proxy test || true ;;
+      5) read -r -p "Enter mode ('standard' for 50MB or 'local' for 2GB): " m && cmd_mode "\${m}" || true ;;
+      6) cmd_set_token || true ;;
+      7) read -r -p "Default quality (best/1080/720/480): " q && cmd_quality "\${q}" || true ;;
+      8) read -r -p "Audio format (mp3/m4a/opus): " af && cmd_audio "\${af}" || true ;;
+      9) read -r -p "Max concurrent downloads (1-12): " mc && cmd_concurrency "\${mc}" || true ;;
+      10)
+        read -r -p "Access policy (public/whitelist, Enter to skip): " ap || true
+        [[ -n "\${ap}" ]] && cmd_access "\${ap}" || true
+        read -r -p "Force-join channel (@channel or 'off', Enter to skip): " fc || true
+        [[ -n "\${fc}" ]] && cmd_channel "\${fc}" || true
+        ;;
+      11)
+        cmd_admins show
+        read -r -p "Action ('add <id>', 'remove <id>', or Enter to skip): " act id_val || true
+        [[ -n "\${act}" ]] && cmd_admins "\${act}" "\${id_val:-}" || true
+        ;;
+      12)
+        read -r -p "Type 'cookies' to check cookies or 'env' to edit .env: " ed || true
+        if [[ "\${ed}" == "cookies" ]]; then
+          cmd_cookies status
+        elif [[ "\${ed}" == "env" ]]; then
+          require_root_if_needed "config"
+          \${EDITOR:-nano} "\${ENV_FILE}" && chmod 600 "\${ENV_FILE}" && restart_service_quiet
+        fi
+        ;;
+      0) break ;;
+      *) warn "Invalid selection." ;;
+    esac
+  done
+}
+
 cmd_menu() {
   while true; do
     echo ""
     echo -e "\${CYAN}\${BOLD}+------------------------------------------------------+ \${NC}"
     echo -e "\${CYAN}\${BOLD}|          Stardown CLI - Server Control Menu          | \${NC}"
     echo -e "\${CYAN}\${BOLD}+------------------------------------------------------+ \${NC}"
-    echo "  1) Service status (status)       7) Update bot token (set-token)"
-    echo "  2) Health check (doctor)         8) Configure proxy (proxy)"
-    echo "  3) Live service logs (logs)      9) Cookies status (cookies)"
+    echo "  1) Service status (status)       7) Settings & Proxies menu"
+    echo "  2) Health check (doctor)         8) Dedicated yt-dlp proxy (quick)"
+    echo "  3) Live service logs (logs)      9) API Mode 50MB / 2GB (mode)"
     echo "  4) Test URL extraction (test)   10) Backup config (backup)"
     echo "  5) Restart service (restart)    11) Clean temp files (clean)"
     echo "  6) Update bot & yt-dlp (update) 12) Show versions (version)"
@@ -887,9 +1284,9 @@ cmd_menu() {
       4) read -r -p "Enter URL to test: " test_url && cmd_test "\${test_url}" || true ;;
       5) require_root_if_needed "restart"; restart_service_quiet ;;
       6) cmd_update all ;;
-      7) cmd_set_token ;;
-      8) read -r -p "Proxy URL (or 'off' to disable): " p && cmd_proxy "\${p}" || true ;;
-      9) cmd_cookies status ;;
+      7) cmd_settings_menu ;;
+      8) read -r -p "yt-dlp Proxy URL ('socks5://...', 'direct', or 'off'): " yp && cmd_proxy ytdlp "\${yp}" || true ;;
+      9) read -r -p "Mode ('standard' / 'local' / 'status'): " m && cmd_mode "\${m}" || true ;;
       10) cmd_backup ;;
       11) cmd_clean ;;
       12) cmd_version ;;
@@ -919,12 +1316,27 @@ main() {
     status)              systemctl status "\${SERVICE_NAME}" --no-pager ;;
     logs)                cmd_logs "\${1:-80}" ;;
     run)                 cd "\${INSTALL_DIR}" && exec "\${VENV_DIR}/bin/python" bot.py ;;
-    config)              require_root_if_needed "config"; \${EDITOR:-nano} "\${ENV_FILE}" && chmod 600 "\${ENV_FILE}" && restart_service_quiet ;;
+    settings)            cmd_settings ;;
+    config)
+      if [[ "\${1:-edit}" == "show" ]]; then
+        cmd_settings
+      else
+        require_root_if_needed "config"
+        \${EDITOR:-nano} "\${ENV_FILE}" && chmod 600 "\${ENV_FILE}" && restart_service_quiet
+      fi
+      ;;
+    set)                 cmd_set "\${1:-}" "\${2:-}" ;;
     doctor)              cmd_doctor ;;
     test)                cmd_test "\${1:-}" ;;
     set-token)           cmd_set_token ;;
     mode)                cmd_mode "\${1:-status}" ;;
-    proxy)               cmd_proxy "\${1:-show}" ;;
+    proxy)               cmd_proxy "\${1:-show}" "\${2:-}" ;;
+    quality)             cmd_quality "\${1:-}" ;;
+    audio)               cmd_audio "\${1:-}" ;;
+    concurrency)         cmd_concurrency "\${1:-}" ;;
+    access)              cmd_access "\${1:-}" ;;
+    channel)             cmd_channel "\${1:-}" ;;
+    admins)              cmd_admins "\${1:-show}" "\${2:-}" ;;
     cookies)             cmd_cookies "\${1:-status}" "\${2:-}" ;;
     update)              cmd_update "\${1:-all}" ;;
     backup)              cmd_backup "\${1:-}" ;;
@@ -1514,8 +1926,16 @@ class Settings:
     audio_format: str = "${config.audioFormat}"
     max_concurrent_downloads: int = ${config.maxConcurrentDownloads}
     proxy_url: str = ""
+    ytdlp_proxy_url: str = ""
     cookies_file: Path = Path("data/cookies.txt")
     download_dir: Path = Path("downloads")
+
+    @property
+    def effective_ytdlp_proxy(self) -> str:
+        raw = self.ytdlp_proxy_url.strip()
+        if raw.lower() in {"direct", "none", "off"}:
+            return ""
+        return raw or self.proxy_url.strip()
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -1543,6 +1963,7 @@ class Settings:
             audio_format=os.getenv("AUDIO_FORMAT", "${config.audioFormat}").strip().lower(),
             max_concurrent_downloads=max(1, int(os.getenv("MAX_CONCURRENT_DOWNLOADS", "${config.maxConcurrentDownloads}"))),
             proxy_url=os.getenv("PROXY_URL", "").strip(),
+            ytdlp_proxy_url=os.getenv("YTDLP_PROXY_URL", "").strip(),
             cookies_file=cookies_file,
             download_dir=download_dir,
         )
@@ -1607,8 +2028,8 @@ class StardownExtractor:
             "concurrent_fragment_downloads": 4,
             "socket_timeout": 30,
         }
-        if self.settings.proxy_url:
-            opts["proxy"] = self.settings.proxy_url
+        if self.settings.effective_ytdlp_proxy:
+            opts["proxy"] = self.settings.effective_ytdlp_proxy
         if ${config.enableCookies ? 'True' : 'False'} and self.settings.cookies_file.exists() and self.settings.cookies_file.stat().st_size > 16:
             opts["cookiefile"] = str(self.settings.cookies_file)
         return opts
@@ -1866,7 +2287,8 @@ class StardownBot:
             f"• مجموع دانلودهای موفق این نشست: {self.total_downloads}\\n"
             f"• حالت API تلگرام: {self.settings.bot_api_mode} (سقف {self.settings.max_file_size_mb} MB)\\n"
             f"• دانلود همزمان مجاز: {self.settings.max_concurrent_downloads}\\n"
-            f"• وضعیت پروکسی: {'فعال' if self.settings.proxy_url else 'غیرفعال'}"
+            f"• پروکسی تلگرام: {'فعال' if self.settings.proxy_url else 'مستقیم'}\\n"
+            f"• پروکسی yt-dlp: {'فعال' if self.settings.effective_ytdlp_proxy else 'مستقیم'}"
         )
 
     async def cmd_allow(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -2158,6 +2580,7 @@ DEFAULT_QUALITY=${config.defaultQuality}
 AUDIO_FORMAT=${config.audioFormat}
 MAX_CONCURRENT_DOWNLOADS=${config.maxConcurrentDownloads}
 PROXY_URL=${config.proxyUrl.trim()}
+YTDLP_PROXY_URL=${config.ytdlpProxyUrl.trim()}
 COOKIES_FILE=data/cookies.txt
 DOWNLOAD_DIR=downloads
 
@@ -2351,19 +2774,31 @@ ${wgetUpdateCmd}
 
 | دستور CLI | عملکرد |
 | :--- | :--- |
-| \`stardown\` یا \`stardown menu\` | باز کردن منوی تعاملی مدیریت بات روی ترمینال |
-| \`stardown doctor\` | بررسی سلامت ۸ بخش: سرویس، پایتون، \`yt-dlp\`، \`FFmpeg\`، امنیت \`.env\`، کوکی‌ها، فضای دیسک و تست زنده API تلگرام |
-| \`stardown test <URL>\` | تست استخراج و بررسی لینک با موتور \`yt-dlp\` و پروکسی/کوکی فعلی سرور |
+| \`stardown\` یا \`stardown menu\` | باز کردن منوی تعاملی مدیریت سرور و زیرمنوی کامل تنظیمات |
+| \`stardown settings\` | نمایش کامل تنظیمات فعال سرور (با مخفی‌سازی امن توکن) |
+| \`stardown doctor\` | بررسی سلامت ۹ بخش: سرویس، پایتون، \`yt-dlp\`، \`FFmpeg\`، امنیت \`.env\`، کوکی‌ها، دیسک، پروکسی \`yt-dlp\` و API تلگرام |
+| \`stardown test <URL>\` | تست استخراج و بررسی لینک با موتور \`yt-dlp\` و پروکسی اختصاصی/کوکی فعلی |
 | \`stardown status\` | نمایش وضعیت سرویس \`stardown.service\` و مصرف حافظه |
 | \`stardown logs [N\\|errors]\` | مشاهده زنده لاگ‌ها (یا فقط خطاها با \`stardown logs errors\`) |
 | \`stardown start \\| stop \\| restart\` | شروع، توقف یا راه‌اندازی مجدد سرویس بات |
+| \`stardown mode [standard\\|local\\|status]\` | جابه‌جایی سریع بین API استاندارد (۵۰ مگابایت) و Local Bot API (۲ گیگابایت با داکر) |
+| \`stardown proxy [show\\|set <url>\\|off]\` | تنظیم یا غیرفعال‌سازی پروکسی عمومی/تلگرام |
+| \`stardown proxy ytdlp <url\\|direct\\|off>\` | اتصال پروکسی اختصاصی فقط برای \`yt-dlp\` (مثلاً \`socks5://127.0.0.1:40000\`) یا حالت \`direct\` |
+| \`stardown proxy telegram <url\\|off>\` | تنظیم پروکسی اختصاصی فقط برای اتصال تلگرام |
+| \`stardown proxy test\` | تست زنده اتصال هر دو پروکسی تلگرام و \`yt-dlp\` |
+| \`stardown quality <best\\|1080\\|720\\|480>\` | تغییر کیفیت پیش‌فرض دانلود ویدئو |
+| \`stardown audio <mp3\\|m4a\\|opus>\` | تغییر فرمت پیش‌فرض استخراج صوت |
+| \`stardown concurrency <1-12>\` | تنظیم حداکثر تعداد دانلود همزمان |
+| \`stardown access <public\\|whitelist>\` | تغییر سیاست دسترسی کاربران بات |
+| \`stardown channel <@username\\|off>\` | تنظیم یا حذف کانال عضویت اجباری |
+| \`stardown admins [show\\|add <id>\\|remove <id>]\` | افزودن یا حذف آیدی عددی ادمین‌ها بدون نیاز به ویرایش دستی |
 | \`stardown set-token\` | تغییر توکن بات تلگرام، اعتبارسنجی آنلاین با \`getMe\` و ری‌استارت خودکار |
-| \`stardown proxy [url\\|off\\|show]\` | تنظیم سریع پروکسی (مثلاً \`stardown proxy socks5://127.0.0.1:1080\`) یا غیرفعال‌سازی آن |
+| \`stardown set <KEY> <VALUE>\` | تغییر مستقیم هر متغیر داخل \`.env\` با ری‌استارت خودکار |
 | \`stardown cookies [status\\|import <file>\\|edit\\|clear]\` | مدیریت و واردسازی امن فایل \`cookies.txt\` |
 | \`stardown update [all\\|bot\\|ytdlp]\` | بروزرسانی سورس Stardown از گیت‌هاب، ابزار CLI و آخرین نسخه \`yt-dlp\` |
 | \`stardown backup [dir]\` | تهیه نسخه پشتیبان فشرده (\`chmod 600\`) از \`.env\` و \`cookies.txt\` |
 | \`stardown clean\` | پاک‌سازی فایل‌های موقت دانلود و آزادسازی فضای دیسک |
-| \`stardown config\` | ویرایش مستقیم فایل \`.env\` و ری‌استارت خودکار |
+| \`stardown config [show\\|edit]\` | نمایش تنظیمات یا ویرایش مستقیم فایل \`.env\` |
 | \`stardown version\` | نمایش نسخه Stardown، پایتون، \`yt-dlp\` و \`FFmpeg\` |
 | \`stardown uninstall [--yes]\` | حذف کامل سرویس، Cron، ابزار CLI و پوشه \`/opt/stardown\` |
 
@@ -2409,7 +2844,8 @@ docker compose up -d --build
 | \`DEFAULT_QUALITY\` | \`${config.defaultQuality}\` | کیفیت پیش‌فرض (\`best\` / \`1080\` / \`720\` / \`480\`) |
 | \`AUDIO_FORMAT\` | \`${config.audioFormat}\` | فرمت استخراج صوت (\`mp3\` / \`m4a\` / \`opus\`) |
 | \`MAX_CONCURRENT_DOWNLOADS\` | \`${config.maxConcurrentDownloads}\` | حداکثر تعداد دانلود همزمان برای جلوگیری از فشار روی رم/CPU |
-| \`PROXY_URL\` | *(خالی)* | پروکسی HTTP/SOCKS5 برای دانلود و اتصال به تلگرام |
+| \`PROXY_URL\` | *(خالی)* | پروکسی HTTP/SOCKS5 برای تلگرام (و پیش‌فرض دانلود در صورت خالی بودن \`YTDLP_PROXY_URL\`) |
+| \`YTDLP_PROXY_URL\` | *(خالی)* | پروکسی اختصاصی فقط برای \`yt-dlp\` (مقدار \`direct\` برای دانلود مستقیم و دور زدن \`PROXY_URL\`) |
 | \`COOKIES_FILE\` | \`data/cookies.txt\` | مسیر فایل کوکی برای پلتفرم‌های نیازمند احراز هویت |
 
 ---
