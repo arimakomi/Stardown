@@ -216,6 +216,7 @@ BOT_TOKEN=${bot_token}
 ADMIN_IDS=${admin_ids}
 ACCESS_POLICY=public
 FORCE_JOIN_CHANNEL=${force_channel}
+GROUP_AUTO_DOWNLOAD=true
 BOT_API_MODE=${api_mode}
 LOCAL_BOT_API_URL=${local_api_url}
 TELEGRAM_API_ID=${tg_api_id}

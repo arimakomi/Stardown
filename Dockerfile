@@ -16,7 +16,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir --upgrade pip \
  && pip install --no-cache-dir -r requirements.txt
 
-COPY config.py downloader.py bot.py ./
+COPY config.py downloader.py widgets.py bot.py ./
 RUN mkdir -p /app/downloads /app/data
 
 CMD ["python", "bot.py"]

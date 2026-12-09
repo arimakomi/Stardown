@@ -274,7 +274,7 @@ export function SimulatorView({ config }: SimulatorViewProps) {
                   ...m,
                   text:
                     pct === 100
-                      ? `فایل ${format.label} (${format.container} · ${format.sizeMb} MB) با موفقیت توسط yt-dlp دانلود و به تلگرام ارسال شد.`
+                      ? `فایل ${format.label} (${format.container} · ${format.sizeMb} MB) با موفقیت دانلود و به تلگرام ارسال شد.`
                       : `در حال دانلود ${format.label}...`,
                   downloading: {
                     format,
@@ -501,7 +501,7 @@ export function SimulatorView({ config }: SimulatorViewProps) {
                         />
                       </div>
                       <div className="flex items-center justify-between text-[11px] text-slate-500 font-mono tabular-nums">
-                        <span>{msg.downloading.done ? 'تکمیل و ارسال شد' : 'yt-dlp downloading...'}</span>
+                        <span>{msg.downloading.done ? 'تکمیل و ارسال شد' : 'در حال دریافت فایل...'}</span>
                         <span>{msg.downloading.progress}%</span>
                       </div>
                     </div>

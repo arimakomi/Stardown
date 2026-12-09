@@ -8,6 +8,12 @@ import {
   getMaxFileSizeMb,
   sanitizeSlug,
 } from './stardownConfig';
+import {
+  generateBotPy,
+  generateConfigPy,
+  generateDownloaderPy,
+  generateWidgetsPy,
+} from './botCodeGenerator';
 
 export interface GeneratedRepoFile {
   path: string;
@@ -245,6 +251,7 @@ BOT_TOKEN=\${bot_token}
 ADMIN_IDS=\${admin_ids}
 ACCESS_POLICY=${config.accessPolicy}
 FORCE_JOIN_CHANNEL=\${force_channel}
+GROUP_AUTO_DOWNLOAD=true
 BOT_API_MODE=\${api_mode}
 LOCAL_BOT_API_URL=\${local_api_url}
 TELEGRAM_API_ID=\${tg_api_id}
@@ -469,6 +476,7 @@ cmd_help() {
   echo "  audio <mp3|m4a|opus>                Set audio extraction format"
   echo "  concurrency <1-12>                  Set maximum concurrent downloads"
   echo "  access <public|whitelist>           Set user access policy"
+  echo "  group [on|off|status]               Toggle automatic best-quality downloads in Telegram groups"
   echo "  channel <@username|off>             Set or disable force-join Telegram channel"
   echo "  admins [show|add <id>|remove <id>]  Manage admin Telegram user IDs"
   echo "  cookies [status|import|edit|clear]  Manage cookies.txt for Instagram/YouTube"
@@ -899,7 +907,7 @@ cmd_proxy() {
 }
 
 cmd_settings() {
-  local token api_mode max_mb local_url tg_proxy ytdlp_raw eff_ytdlp quality audio_fmt conc access_pol admins allowed channel
+  local token api_mode max_mb local_url tg_proxy ytdlp_raw eff_ytdlp quality audio_fmt conc access_pol group_auto admins allowed channel
   token="\$(get_env_val BOT_TOKEN)"
   api_mode="\$(get_env_val BOT_API_MODE)"
   max_mb="\$(get_env_val MAX_FILE_SIZE_MB)"
@@ -911,6 +919,7 @@ cmd_settings() {
   audio_fmt="\$(get_env_val AUDIO_FORMAT)"
   conc="\$(get_env_val MAX_CONCURRENT_DOWNLOADS)"
   access_pol="\$(get_env_val ACCESS_POLICY)"
+  group_auto="\$(get_env_val GROUP_AUTO_DOWNLOAD)"
   admins="\$(get_env_val ADMIN_IDS)"
   allowed="\$(get_env_val ALLOWED_IDS)"
   channel="\$(get_env_val FORCE_JOIN_CHANNEL)"
@@ -930,10 +939,38 @@ cmd_settings() {
   echo "  AUDIO_FORMAT              : \${audio_fmt:-mp3}"
   echo "  MAX_CONCURRENT_DOWNLOADS  : \${conc:-3}"
   echo "  ACCESS_POLICY             : \${access_pol:-public}"
+  echo "  GROUP_AUTO_DOWNLOAD       : \${group_auto:-true}"
   echo "  ADMIN_IDS                 : \${admins:-(none)}"
   [[ -n "\${allowed}" ]] && echo "  ALLOWED_IDS               : \${allowed}"
   echo "  FORCE_JOIN_CHANNEL        : \${channel:-(disabled)}"
   echo "  COOKIES_FILE              : \${cookie_status}"
+}
+
+cmd_group() {
+  local action="\${1:-status}"
+  case "\${action}" in
+    status|show)
+      local current
+      current="\$(get_env_val GROUP_AUTO_DOWNLOAD)"
+      info "Group auto-download (GROUP_AUTO_DOWNLOAD): \${current:-true}"
+      ;;
+    on|enable|true|1)
+      require_root_if_needed "group" "on"
+      set_env_val "GROUP_AUTO_DOWNLOAD" "true"
+      ok "Automatic best-quality downloads in Telegram groups enabled."
+      restart_service_quiet
+      ;;
+    off|disable|false|0)
+      require_root_if_needed "group" "off"
+      set_env_val "GROUP_AUTO_DOWNLOAD" "false"
+      ok "Automatic downloads in Telegram groups disabled."
+      restart_service_quiet
+      ;;
+    *)
+      err "Usage: stardown group [on|off|status]  (current: \$(get_env_val GROUP_AUTO_DOWNLOAD || echo 'true'))"
+      exit 1
+      ;;
+  esac
 }
 
 cmd_set() {
@@ -1223,9 +1260,10 @@ cmd_settings_menu() {
     echo "  4) Test proxy connections          10) Access policy & force-join channel"
     echo "  5) API Mode (50MB vs 2GB Local)    11) Manage admin IDs"
     echo "  6) Update bot token (set-token)    12) Manage cookies.txt / Edit raw .env"
+    echo " 13) Group auto-download (on/off)"
     echo "  0) Back to main menu"
     echo ""
-    read -r -p "Select a setting [0-12]: " s_choice || break
+    read -r -p "Select a setting [0-13]: " s_choice || break
     case "\${s_choice}" in
       1) cmd_settings || true ;;
       2) read -r -p "Telegram/Global Proxy URL (or 'off'): " p && cmd_proxy telegram "\${p}" || true ;;
@@ -1256,6 +1294,7 @@ cmd_settings_menu() {
           \${EDITOR:-nano} "\${ENV_FILE}" && chmod 600 "\${ENV_FILE}" && restart_service_quiet
         fi
         ;;
+      13) read -r -p "Group auto-download ('on', 'off', or 'status'): " ga && cmd_group "\${ga}" || true ;;
       0) break ;;
       *) warn "Invalid selection." ;;
     esac
@@ -1335,6 +1374,7 @@ main() {
     audio)               cmd_audio "\${1:-}" ;;
     concurrency)         cmd_concurrency "\${1:-}" ;;
     access)              cmd_access "\${1:-}" ;;
+    group)               cmd_group "\${1:-status}" ;;
     channel)             cmd_channel "\${1:-}" ;;
     admins)              cmd_admins "\${1:-show}" "\${2:-}" ;;
     cookies)             cmd_cookies "\${1:-status}" "\${2:-}" ;;
@@ -1661,7 +1701,7 @@ sync_repo_code() {
     # Copy updated tracked files and .git metadata without touching user data
     rm -rf "\${INSTALL_DIR}/.git"
     cp -a "\${tmp_clone}/.git" "\${INSTALL_DIR}/.git"
-    for f in install.sh update.sh stardown-cli.sh publish-github.sh bot.py downloader.py config.py requirements.txt .env.example Dockerfile docker-compose.yml README.md .gitignore; do
+    for f in install.sh update.sh stardown-cli.sh publish-github.sh bot.py downloader.py widgets.py config.py requirements.txt .env.example Dockerfile docker-compose.yml README.md .gitignore; do
       if [[ -f "\${tmp_clone}/\${f}" ]]; then
         cp -f "\${tmp_clone}/\${f}" "\${INSTALL_DIR}/\${f}"
       fi
@@ -1888,653 +1928,6 @@ main "\$@"
 `;
 }
 
-function generateConfigPy(config: StardownConfig): string {
-  const maxMb = getMaxFileSizeMb(config.botApiMode);
-  return `"""Typed configuration loader for Stardown Telegram Bot."""
-
-from __future__ import annotations
-
-import os
-from dataclasses import dataclass, field
-from pathlib import Path
-from dotenv import load_dotenv
-
-load_dotenv()
-
-
-def _parse_int_set(raw: str) -> set[int]:
-    result: set[int] = set()
-    for part in raw.split(","):
-        cleaned = part.strip()
-        if cleaned.isdigit():
-            result.add(int(cleaned))
-    return result
-
-
-@dataclass(slots=True)
-class Settings:
-    bot_name: str = "stardown"
-    bot_token: str = ""
-    admin_ids: set[int] = field(default_factory=set)
-    allowed_ids: set[int] = field(default_factory=set)
-    access_policy: str = "${config.accessPolicy}"
-    force_join_channel: str = ""
-    bot_api_mode: str = "${config.botApiMode}"
-    local_bot_api_url: str = ""
-    max_file_size_mb: int = ${maxMb}
-    default_quality: str = "${config.defaultQuality}"
-    audio_format: str = "${config.audioFormat}"
-    max_concurrent_downloads: int = ${config.maxConcurrentDownloads}
-    proxy_url: str = ""
-    ytdlp_proxy_url: str = ""
-    cookies_file: Path = Path("data/cookies.txt")
-    download_dir: Path = Path("downloads")
-
-    @property
-    def effective_ytdlp_proxy(self) -> str:
-        raw = self.ytdlp_proxy_url.strip()
-        if raw.lower() in {"direct", "none", "off"}:
-            return ""
-        return raw or self.proxy_url.strip()
-
-    @classmethod
-    def from_env(cls) -> "Settings":
-        token = os.getenv("BOT_TOKEN", "").strip()
-        if not token:
-            raise RuntimeError("BOT_TOKEN is required. Run 'stardown config' or set .env.")
-
-        download_dir = Path(os.getenv("DOWNLOAD_DIR", "downloads")).resolve()
-        download_dir.mkdir(parents=True, exist_ok=True)
-
-        cookies_file = Path(os.getenv("COOKIES_FILE", "data/cookies.txt")).resolve()
-        cookies_file.parent.mkdir(parents=True, exist_ok=True)
-
-        return cls(
-            bot_name=os.getenv("BOT_NAME", "stardown").strip() or "stardown",
-            bot_token=token,
-            admin_ids=_parse_int_set(os.getenv("ADMIN_IDS", "")),
-            allowed_ids=_parse_int_set(os.getenv("ALLOWED_IDS", "")),
-            access_policy=os.getenv("ACCESS_POLICY", "${config.accessPolicy}").strip().lower(),
-            force_join_channel=os.getenv("FORCE_JOIN_CHANNEL", "").strip(),
-            bot_api_mode=os.getenv("BOT_API_MODE", "${config.botApiMode}").strip().lower(),
-            local_bot_api_url=os.getenv("LOCAL_BOT_API_URL", "").strip(),
-            max_file_size_mb=int(os.getenv("MAX_FILE_SIZE_MB", "${maxMb}")),
-            default_quality=os.getenv("DEFAULT_QUALITY", "${config.defaultQuality}").strip(),
-            audio_format=os.getenv("AUDIO_FORMAT", "${config.audioFormat}").strip().lower(),
-            max_concurrent_downloads=max(1, int(os.getenv("MAX_CONCURRENT_DOWNLOADS", "${config.maxConcurrentDownloads}"))),
-            proxy_url=os.getenv("PROXY_URL", "").strip(),
-            ytdlp_proxy_url=os.getenv("YTDLP_PROXY_URL", "").strip(),
-            cookies_file=cookies_file,
-            download_dir=download_dir,
-        )
-`;
-}
-
-function generateDownloaderPy(config: StardownConfig): string {
-  return `"""yt-dlp asynchronous wrapper for Stardown."""
-
-from __future__ import annotations
-
-import asyncio
-import shutil
-import uuid
-from dataclasses import dataclass
-from pathlib import Path
-from typing import Any, Callable, Coroutine
-
-import yt_dlp
-
-from config import Settings
-
-ProgressCallback = Callable[[float, str, str], Coroutine[Any, Any, None]]
-
-
-@dataclass(slots=True)
-class MediaInfo:
-    url: str
-    title: str
-    uploader: str
-    extractor: str
-    duration: int
-    thumbnail: str | None
-    is_playlist: bool
-
-
-@dataclass(slots=True)
-class DownloadResult:
-    file_path: Path
-    title: str
-    duration: int
-    width: int | None
-    height: int | None
-    is_audio: bool
-    file_size_bytes: int
-    work_dir: Path
-
-
-class StardownExtractor:
-    def __init__(self, settings: Settings) -> None:
-        self.settings = settings
-        self._semaphore = asyncio.Semaphore(settings.max_concurrent_downloads)
-
-    def _base_options(self) -> dict[str, Any]:
-        opts: dict[str, Any] = {
-            "quiet": True,
-            "no_warnings": True,
-            "noplaylist": True,
-            "geo_bypass": True,
-            "retries": 5,
-            "fragment_retries": 5,
-            "concurrent_fragment_downloads": 4,
-            "socket_timeout": 30,
-        }
-        if self.settings.effective_ytdlp_proxy:
-            opts["proxy"] = self.settings.effective_ytdlp_proxy
-        if ${config.enableCookies ? 'True' : 'False'} and self.settings.cookies_file.exists() and self.settings.cookies_file.stat().st_size > 16:
-            opts["cookiefile"] = str(self.settings.cookies_file)
-        return opts
-
-    async def probe(self, url: str) -> MediaInfo:
-        loop = asyncio.get_running_loop()
-
-        def _extract() -> dict[str, Any]:
-            opts = {**self._base_options(), "skip_download": True}
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                return ydl.extract_info(url, download=False)
-
-        raw = await loop.run_in_executor(None, _extract)
-        if not raw:
-            raise ValueError("هیچ رسانه‌ای در این لینک پیدا نشد.")
-
-        is_playlist = raw.get("_type") == "playlist"
-        entry = raw["entries"][0] if is_playlist and raw.get("entries") else raw
-
-        return MediaInfo(
-            url=url,
-            title=(entry.get("title") or "Untitled Media")[:160],
-            uploader=str(entry.get("uploader") or entry.get("channel") or "Unknown"),
-            extractor=str(entry.get("extractor_key") or "Generic"),
-            duration=int(entry.get("duration") or 0),
-            thumbnail=entry.get("thumbnail"),
-            is_playlist=is_playlist,
-        )
-
-    def _format_selector(self, preset: str) -> tuple[str, list[dict[str, Any]], bool]:
-        if preset == "audio":
-            audio_fmt = self.settings.audio_format
-            return (
-                "bestaudio/best",
-                [
-                    {
-                        "key": "FFmpegExtractAudio",
-                        "preferredcodec": audio_fmt,
-                        "preferredquality": "320" if audio_fmt == "mp3" else "192",
-                    },
-                    {"key": "FFmpegMetadata"},
-                ],
-                True,
-            )
-
-        height_map = {
-            "1080": "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/best",
-            "720": "bv*[height<=720][ext=mp4]+ba[ext=m4a]/bv*[height<=720]+ba/b[height<=720]/best",
-            "480": "bv*[height<=480][ext=mp4]+ba[ext=m4a]/bv*[height<=480]+ba/b[height<=480]/best",
-            "best": "bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/best",
-        }
-        selector = height_map.get(preset, height_map["best"])
-        return selector, [], False
-
-    async def download(
-        self,
-        url: str,
-        preset: str,
-        on_progress: ProgressCallback | None = None,
-    ) -> DownloadResult:
-        async with self._semaphore:
-            loop = asyncio.get_running_loop()
-            work_dir = self.settings.download_dir / uuid.uuid4().hex[:12]
-            work_dir.mkdir(parents=True, exist_ok=True)
-            fmt_selector, postprocessors, is_audio = self._format_selector(preset)
-            last_pct = -10.0
-
-            def _hook(status: dict[str, Any]) -> None:
-                nonlocal last_pct
-                if not on_progress or status.get("status") != "downloading":
-                    return
-                total = status.get("total_bytes") or status.get("total_bytes_estimate") or 0
-                downloaded = status.get("downloaded_bytes") or 0
-                pct = (downloaded / total * 100.0) if total else 0.0
-                if pct - last_pct >= 12.0 or pct >= 99.0:
-                    last_pct = pct
-                    speed = status.get("_speed_str", "").strip() or "—"
-                    eta = status.get("_eta_str", "").strip() or "—"
-                    asyncio.run_coroutine_threadsafe(on_progress(pct, speed, eta), loop)
-
-            def _run() -> DownloadResult:
-                opts: dict[str, Any] = {
-                    **self._base_options(),
-                    "format": fmt_selector,
-                    "outtmpl": str(work_dir / "%(title).70s.%(ext)s"),
-                    "merge_output_format": None if is_audio else "mp4",
-                    "postprocessors": postprocessors,
-                    "progress_hooks": [_hook],
-                    "max_filesize": self.settings.max_file_size_mb * 1024 * 1024,
-                }
-                with yt_dlp.YoutubeDL(opts) as ydl:
-                    info = ydl.extract_info(url, download=True)
-                    if not info:
-                        raise RuntimeError("دانلود فایل ناموفق بود.")
-                    if info.get("_type") == "playlist" and info.get("entries"):
-                        info = info["entries"][0]
-
-                candidates = sorted(
-                    (p for p in work_dir.iterdir() if p.is_file() and not p.name.endswith(".part")),
-                    key=lambda p: p.stat().st_size,
-                    reverse=True,
-                )
-                if not candidates:
-                    raise FileNotFoundError("فایل خروجی پس از دانلود یافت نشد.")
-
-                out_file = candidates[0]
-                return DownloadResult(
-                    file_path=out_file,
-                    title=str(info.get("title") or out_file.stem)[:180],
-                    duration=int(info.get("duration") or 0),
-                    width=info.get("width"),
-                    height=info.get("height"),
-                    is_audio=is_audio,
-                    file_size_bytes=out_file.stat().st_size,
-                    work_dir=work_dir,
-                )
-
-            try:
-                return await loop.run_in_executor(None, _run)
-            except Exception:
-                shutil.rmtree(work_dir, ignore_errors=True)
-                raise
-
-    @staticmethod
-    def cleanup(work_dir: Path) -> None:
-        shutil.rmtree(work_dir, ignore_errors=True)
-`;
-}
-
-function generateBotPy(config: StardownConfig): string {
-  return `"""Stardown — Universal Telegram Downloader Bot powered by yt-dlp."""
-
-from __future__ import annotations
-
-import asyncio
-import logging
-import re
-import socket
-import subprocess
-import sys
-import uuid
-from dataclasses import dataclass
-from typing import Final
-from urllib.parse import urlparse
-
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.constants import ChatAction
-from telegram.error import BadRequest, Forbidden
-from telegram.ext import (
-    Application,
-    CallbackQueryHandler,
-    CommandHandler,
-    ContextTypes,
-    MessageHandler,
-    filters,
-)
-
-from config import Settings
-from downloader import StardownExtractor
-
-logging.basicConfig(
-    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
-    level=logging.INFO,
-)
-logger = logging.getLogger("stardown")
-
-URL_REGEX: Final[re.Pattern[str]] = re.compile(r"""https?://[^\\s<>"']+""", re.IGNORECASE)
-
-
-@dataclass(slots=True)
-class PendingRequest:
-    url: str
-    user_id: int
-    title: str
-
-
-class StardownBot:
-    def __init__(self, settings: Settings) -> None:
-        self.settings = settings
-        self.extractor = StardownExtractor(settings)
-        self.pending: dict[str, PendingRequest] = {}
-        self.total_downloads = 0
-
-    def _is_admin(self, user_id: int) -> bool:
-        return user_id in self.settings.admin_ids
-
-    def _is_authorized(self, user_id: int) -> bool:
-        if self.settings.access_policy != "whitelist":
-            return True
-        return user_id in self.settings.admin_ids or user_id in self.settings.allowed_ids
-
-    async def _check_force_join(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
-        channel = self.settings.force_join_channel
-        if not channel or not update.effective_user:
-            return True
-        try:
-            member = await context.bot.get_chat_member(channel, update.effective_user.id)
-            if member.status in {"member", "administrator", "creator"}:
-                return True
-        except (BadRequest, Forbidden):
-            return True
-
-        keyboard = InlineKeyboardMarkup(
-            [[InlineKeyboardButton("عضویت در کانال", url=f"https://t.me/{channel.lstrip('@')}")]]
-        )
-        if update.effective_message:
-            await update.effective_message.reply_text(
-                f"برای استفاده از بات Stardown ابتدا در کانال {channel} عضو شوید و سپس لینک خود را دوباره بفرستید.",
-                reply_markup=keyboard,
-            )
-        return False
-
-    async def cmd_start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not update.effective_message or not update.effective_user:
-            return
-        if not self._is_authorized(update.effective_user.id):
-            await update.effective_message.reply_text("دسترسی شما به این بات محدود شده است.")
-            return
-
-        limit_text = f"{self.settings.max_file_size_mb} مگابایت"
-        await update.effective_message.reply_text(
-            "به بات دانلودر Stardown خوش آمدید.\\n\\n"
-            "کافیست لینک هر ویدئو یا فایل صوتی از یوتیوب، اینستاگرام، تیک‌تاک، ایکس، آپارات، ساندکلود و بیش از ۱۰۰۰ سایت دیگر را بفرستید تا کیفیت مورد نظرتان را دانلود کنم.\\n\\n"
-            f"سقف حجم ارسال فایل: {limit_text}\\n"
-            "دستور /help برای مشاهده راهنما و دستورات ادمین."
-        )
-
-    async def cmd_help(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not update.effective_message or not update.effective_user:
-            return
-        lines = [
-            "راهنمای Stardown:",
-            "1. لینک مستقیم صفحه ویدئو یا موزیک را ارسال کنید.",
-            "2. کیفیت دلخواه (1080p، 720p، 480p، بهترین کیفیت یا فقط صدا) را انتخاب کنید.",
-            "3. منتظر بمانید تا فایل توسط yt-dlp پردازش و ارسال شود.",
-        ]
-        if self._is_admin(update.effective_user.id):
-            lines.extend([
-                "",
-                "دستورات مدیریتی ادمین:",
-                "/stats — آمار دانلودها و وضعیت تنظیمات",
-                "/update_ytdlp — بروزرسانی فوری yt-dlp از مخزن رسمی گیت‌هاب",
-                "/allow <user_id> — افزودن کاربر به لیست مجاز",
-            ])
-        await update.effective_message.reply_text("\\n".join(lines))
-
-    async def cmd_stats(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not update.effective_message or not update.effective_user:
-            return
-        if not self._is_admin(update.effective_user.id):
-            await update.effective_message.reply_text("این دستور فقط برای ادمین بات فعال است.")
-            return
-        await update.effective_message.reply_text(
-            f"وضعیت Stardown:\\n"
-            f"• مجموع دانلودهای موفق این نشست: {self.total_downloads}\\n"
-            f"• حالت API تلگرام: {self.settings.bot_api_mode} (سقف {self.settings.max_file_size_mb} MB)\\n"
-            f"• دانلود همزمان مجاز: {self.settings.max_concurrent_downloads}\\n"
-            f"• پروکسی تلگرام: {'فعال' if self.settings.proxy_url else 'مستقیم'}\\n"
-            f"• پروکسی yt-dlp: {'فعال' if self.settings.effective_ytdlp_proxy else 'مستقیم'}"
-        )
-
-    async def cmd_allow(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not update.effective_message or not update.effective_user:
-            return
-        if not self._is_admin(update.effective_user.id):
-            return
-        if not context.args or not context.args[0].isdigit():
-            await update.effective_message.reply_text("فرمت صحیح: /allow 123456789")
-            return
-        uid = int(context.args[0])
-        self.settings.allowed_ids.add(uid)
-        await update.effective_message.reply_text(f"کاربر {uid} به لیست مجاز Stardown اضافه شد.")
-
-    async def cmd_update_ytdlp(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not update.effective_message or not update.effective_user:
-            return
-        if not self._is_admin(update.effective_user.id):
-            await update.effective_message.reply_text("فقط ادمین می‌تواند yt-dlp را آپدیت کند.")
-            return
-        status_msg = await update.effective_message.reply_text(
-            "در حال بروزرسانی yt-dlp از مخزن https://github.com/yt-dlp/yt-dlp ..."
-        )
-        proc = await asyncio.create_subprocess_exec(
-            sys.executable,
-            "-m",
-            "pip",
-            "install",
-            "--upgrade",
-            "git+https://github.com/yt-dlp/yt-dlp.git",
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        _, stderr = await proc.communicate()
-        if proc.returncode == 0:
-            await status_msg.edit_text("موتور yt-dlp با موفقیت به آخرین نسخه گیت‌هاب بروزرسانی شد.")
-        else:
-            err_tail = stderr.decode("utf-8", errors="ignore")[-300:]
-            await status_msg.edit_text(f"خطا در بروزرسانی yt-dlp:\\n{err_tail}")
-
-    async def handle_link(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not update.effective_message or not update.effective_user or not update.effective_message.text:
-            return
-        if not self._is_authorized(update.effective_user.id):
-            await update.effective_message.reply_text("دسترسی شما به این بات محدود شده است.")
-            return
-        if not await self._check_force_join(update, context):
-            return
-
-        match = URL_REGEX.search(update.effective_message.text)
-        if not match:
-            await update.effective_message.reply_text("لطفاً یک لینک معتبر که با http:// یا https:// شروع شود ارسال کنید.")
-            return
-
-        url = match.group(0)
-        wait_msg = await update.effective_message.reply_text("در حال بررسی لینک با yt-dlp...")
-
-        try:
-            info = await self.extractor.probe(url)
-        except Exception as exc:
-            logger.warning("Probe failed for %s: %s", url, exc)
-            await wait_msg.edit_text(
-                f"امکان استخراج این لینک وجود نداشت.\\nجزئیات: {str(exc)[:220]}"
-            )
-            return
-
-        req_id = uuid.uuid4().hex[:10]
-        self.pending[req_id] = PendingRequest(url=url, user_id=update.effective_user.id, title=info.title)
-
-        keyboard = InlineKeyboardMarkup([
-            [
-                InlineKeyboardButton("بهترین کیفیت (Auto)", callback_data=f"dl:{req_id}:best"),
-                InlineKeyboardButton("1080p MP4", callback_data=f"dl:{req_id}:1080"),
-            ],
-            [
-                InlineKeyboardButton("720p MP4", callback_data=f"dl:{req_id}:720"),
-                InlineKeyboardButton("480p MP4", callback_data=f"dl:{req_id}:480"),
-            ],
-            [
-                InlineKeyboardButton(f"فقط صدا ({self.settings.audio_format.upper()})", callback_data=f"dl:{req_id}:audio"),
-                InlineKeyboardButton("لغو", callback_data=f"cancel:{req_id}"),
-            ],
-        ])
-
-        mins, secs = divmod(info.duration, 60)
-        dur_text = f"{mins:02d}:{secs:02d}" if info.duration else "نامشخص"
-        await wait_msg.edit_text(
-            f"عنوان: {info.title}\\n"
-            f"منبع: {info.extractor} · سازنده: {info.uploader}\\n"
-            f"مدت زمان: {dur_text}\\n\\n"
-            "لطفاً فرمت و کیفیت مورد نظر را انتخاب کنید:",
-            reply_markup=keyboard,
-        )
-
-    async def handle_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        query = update.callback_query
-        if not query or not query.data or not query.from_user:
-            return
-        await query.answer()
-
-        parts = query.data.split(":")
-        action = parts[0]
-        req_id = parts[1] if len(parts) > 1 else ""
-        req = self.pending.get(req_id)
-
-        if not req:
-            await query.edit_message_text("این درخواست منقضی شده است؛ لطفاً لینک را مجدداً ارسال کنید.")
-            return
-        if req.user_id != query.from_user.id and not self._is_admin(query.from_user.id):
-            await query.answer("فقط فرستنده لینک می‌تواند کیفیت را انتخاب کند.", show_alert=True)
-            return
-
-        if action == "cancel":
-            self.pending.pop(req_id, None)
-            await query.edit_message_text("درخواست دانلود لغو شد.")
-            return
-
-        preset = parts[2] if len(parts) > 2 else self.settings.default_quality
-        self.pending.pop(req_id, None)
-        await query.edit_message_text(f"در حال دانلود «{req.title}» با کیفیت {preset}...")
-
-        async def _progress(pct: float, speed: str, eta: str) -> None:
-            filled = int(pct // 10)
-            bar = "█" * filled + "░" * (10 - filled)
-            try:
-                await query.edit_message_text(
-                    f"در حال دانلود: {req.title}\\n"
-                    f"[{bar}] {pct:.0f}%\\n"
-                    f"سرعت: {speed} · زمان باقی‌مانده: {eta}"
-                )
-            except BadRequest:
-                pass
-
-        result = None
-        try:
-            result = await self.extractor.download(req.url, preset, on_progress=_progress)
-            size_mb = result.file_size_bytes / (1024 * 1024)
-            if size_mb > self.settings.max_file_size_mb:
-                await query.edit_message_text(
-                    f"حجم فایل ({size_mb:.1f} MB) از سقف مجاز ({self.settings.max_file_size_mb} MB) بیشتر است. "
-                    "کیفیت پایین‌تری انتخاب کنید یا حالت Local Bot API (۲ گیگابایت) را فعال نمایید."
-                )
-                return
-
-            await query.edit_message_text(f"دانلود کامل شد ({size_mb:.1f} MB). در حال آپلود به تلگرام...")
-            chat_id = query.message.chat_id if query.message else query.from_user.id
-            await context.bot.send_chat_action(
-                chat_id=chat_id,
-                action=ChatAction.UPLOAD_AUDIO if result.is_audio else ChatAction.UPLOAD_VIDEO,
-            )
-
-            with result.file_path.open("rb") as media_fp:
-                caption = f"{result.title}\\nدانلود شده با Stardown"
-                if result.is_audio:
-                    await context.bot.send_audio(
-                        chat_id=chat_id,
-                        audio=media_fp,
-                        title=result.title,
-                        duration=result.duration or None,
-                        caption=caption,
-                    )
-                else:
-                    await context.bot.send_video(
-                        chat_id=chat_id,
-                        video=media_fp,
-                        duration=result.duration or None,
-                        width=result.width,
-                        height=result.height,
-                        supports_streaming=True,
-                        caption=caption,
-                    )
-
-            self.total_downloads += 1
-            await query.edit_message_text(f"فایل «{result.title}» با موفقیت ارسال شد.")
-        except Exception as exc:
-            logger.exception("Download/upload error for %s", req.url)
-            await query.edit_message_text(f"خطا در دانلود یا ارسال فایل:\\n{str(exc)[:260]}")
-        finally:
-            if result:
-                self.extractor.cleanup(result.work_dir)
-
-    @staticmethod
-    def _is_endpoint_reachable(url: str, timeout: float = 2.5) -> bool:
-        try:
-            parsed = urlparse(url)
-            host = parsed.hostname
-            if not host:
-                return False
-            port = parsed.port or (443 if parsed.scheme == "https" else 80)
-            with socket.create_connection((host, port), timeout=timeout):
-                return True
-        except OSError:
-            return False
-
-    @staticmethod
-    def _normalize_local_api_urls(raw_url: str) -> tuple[str, str]:
-        # python-telegram-bot concatenates base_url + token directly (no trailing slash)
-        base = raw_url.strip().rstrip("/")
-        if not base.endswith("/bot"):
-            base = f"{base}/bot"
-        file_base = f"{base[:-4]}/file/bot"
-        return base, file_base
-
-    def build_application(self) -> Application:
-        builder = Application.builder().token(self.settings.bot_token)
-        if self.settings.bot_api_mode == "local_api" and self.settings.local_bot_api_url:
-            base, file_base = self._normalize_local_api_urls(self.settings.local_bot_api_url)
-            if self._is_endpoint_reachable(base):
-                builder = builder.base_url(base).base_file_url(file_base).local_mode(True)
-            else:
-                logger.warning(
-                    "Local Bot API at %s is unreachable (connection refused). "
-                    "Falling back to Standard Telegram Bot API (50MB). "
-                    "Start telegram-bot-api on port 8081 or run: stardown mode standard",
-                    base,
-                )
-                self.settings.bot_api_mode = "standard"
-                self.settings.max_file_size_mb = min(self.settings.max_file_size_mb, 50)
-                if self.settings.proxy_url:
-                    builder = builder.proxy(self.settings.proxy_url).get_updates_proxy(self.settings.proxy_url)
-        elif self.settings.proxy_url:
-            builder = builder.proxy(self.settings.proxy_url).get_updates_proxy(self.settings.proxy_url)
-
-        app = builder.build()
-        app.add_handler(CommandHandler("start", self.cmd_start))
-        app.add_handler(CommandHandler("help", self.cmd_help))
-        app.add_handler(CommandHandler("stats", self.cmd_stats))
-        app.add_handler(CommandHandler("allow", self.cmd_allow))
-        app.add_handler(CommandHandler("update_ytdlp", self.cmd_update_ytdlp))
-        app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, self.handle_link))
-        app.add_handler(CallbackQueryHandler(self.handle_callback))
-        return app
-
-
-def main() -> None:
-    settings = Settings.from_env()
-    bot = StardownBot(settings)
-    app = bot.build_application()
-    logger.info("Stardown bot is running (mode=%s, max=%dMB)", settings.bot_api_mode, settings.max_file_size_mb)
-    app.run_polling(drop_pending_updates=True, bootstrap_retries=-1)
-
-
-if __name__ == "__main__":
-    main()
-`;
-}
 
 function generateRequirementsTxt(): string {
   return `# Stardown Python Dependencies
@@ -2567,6 +1960,7 @@ BOT_TOKEN=${tokenVal}
 ADMIN_IDS=${config.adminIds.trim() || '123456789'}
 ACCESS_POLICY=${config.accessPolicy}
 FORCE_JOIN_CHANNEL=${config.forceJoinChannel.trim()}
+GROUP_AUTO_DOWNLOAD=true
 
 # Telegram Bot API Mode: standard (50MB) or local_api (2000MB)
 BOT_API_MODE=${config.botApiMode}
@@ -2609,7 +2003,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir --upgrade pip \\
  && pip install --no-cache-dir -r requirements.txt
 
-COPY config.py downloader.py bot.py ./
+COPY config.py downloader.py widgets.py bot.py ./
 RUN mkdir -p /app/downloads /app/data
 
 CMD ["python", "bot.py"]
@@ -2696,13 +2090,12 @@ function generateReadme(config: StardownConfig): string {
 | قابلیت | توضیحات فنی |
 | :--- | :--- |
 | **پشتیبانی از ۱۰۰۰+ سایت** | دانلود از یوتیوب (4K/Shorts)، اینستاگرام (ریلز/پست/استوری)، تیک‌تاک (بدون واترمارک)، ایکس/توییتر، آپارات، ساندکلود، ردیت، پینترست، ویمیو، فیسبوک، توییچ و لینک‌های مستقیم/HLS |
-| **انتخاب کیفیت تعاملی** | نمایش کیبورد شیشه‌ای در تلگرام برای انتخاب \`Auto\`، \`1080p\`، \`720p\`، \`480p\` یا استخراج مستقیم صوت (\`MP3 320k\` / \`M4A\` / \`Opus\`) با ادغام خودکار صدا و تصویر توسط \`FFmpeg\` |
-| **نوار پیشرفت زنده** | نمایش درصد پیشرفت، سرعت لحظه‌ای و زمان باقی‌مانده دانلود به‌صورت کنترل‌شده (بدون محدودیت Rate-Limit تلگرام) |
-| **حالت استاندارد و ۲ گیگابایتی** | پشتیبانی از API استاندارد تلگرام (تا ۵۰ مگابایت) و حالت \`Local Bot API\` (تا ۲ گیگابایت) |
-| **نصاب تک‌دستوره هوشمند** | نصب خودکار \`python3\`، \`venv\`، \`ffmpeg\`، \`git\`، آخرین نسخه \`yt-dlp\`، دریافت و اعتبارسنجی آنلاین توکن تلگرام و راه‌اندازی سرویس دائمی \`systemd\` |
-| **آپدیتر سریع نسخه‌های قدیمی** | ارتقای ایمن نسخه‌های قدیمی (حتی بدون git) با لینک تک‌خطی \`update.sh\`، بکاپ خودکار \`.env\` و کوکی‌ها، و مهاجرت تنظیمات جدید بدون حذف توکن |
-| **ابزار خط فرمان \`stardown\`** | منوی تعاملی، عیب‌یابی ۸ موردی (\`doctor\`)، تست زنده لینک (\`test\`)، مدیریت پروکسی و کوکی، پشتیبان‌گیری و بروزرسانی تک‌دستوره |
-| **پروکسی، کوکی و کنترل دسترسی** | پشتیبانی کامل از پروکسی \`HTTP/SOCKS5\`، فایل \`cookies.txt\`، عضویت اجباری کانال، لیست مجاز کاربران (Whitelist) و آپدیت روزانه \`yt-dlp\` |
+| **دانلود خودکار و سریع در گروه** | با عضویت بات در گروه‌ها و سوپرگروه‌ها، هر لینک رسانه به‌صورت خودکار با **بهترین کیفیت** در یک مرحله (تک‌پاس) دانلود و ریپلای می‌شود؛ پیام وضعیت پس از ارسال پاک شده و پیام‌های معمولی نادیده گرفته می‌شوند |
+| **رابط کاربری Widget تلگرام** | پشتیبانی از **Telegram Bot API Native Widgets** (\`sendWidget\` / \`editMessageWidgetData\`) برای نمایش کارت خوش‌آمدگویی، پیش‌نمایش رسانه، آمار و نوار پیشرفت ۴ مرحله‌ای زنده، همراه با Fallback خودکار HTML برای گروه‌ها و کلاینت‌های قدیمی |
+| **سرعت بالا و همزمانی واقعی** | پردازش همزمان آپدیت‌ها (\`concurrent_updates\`)، دانلود ۸ تکه‌ای همزمان (\`concurrent_fragment_downloads=8\`)، بافر ۱۰ مگابایتی و انتخاب هوشمند فرمت MP4/M4A بدون کدگذاری مجدد |
+| **حالت استاندارد و ۲ گیگابایتی** | پشتیبانی از API استاندارد تلگرام (تا ۵۰ مگابایت) و حالت \`Local Bot API\` (تا ۲ گیگابایت) با Fallback خودکار در صورت خاموش بودن پورت ۸۰۸۱ |
+| **نصاب تک‌دستوره و آپدیتر سریع** | نصب خودکار تمام پیش‌نیازها و سرویس \`systemd\`، به‌علاوه لینک آپدیت سریع \`update.sh\` با بکاپ خودکار و مهاجرت تنظیمات |
+| **ابزار خط فرمان \`stardown\`** | منوی تعاملی، عیب‌یابی ۹ موردی (\`doctor\`)، پروکسی اختصاصی \`yt-dlp\` و تلگرام، مدیریت حالت گروه (\`group\`)، کوکی، پشتیبان‌گیری و بروزرسانی تک‌دستوره |
 
 ---
 
@@ -2790,6 +2183,7 @@ ${wgetUpdateCmd}
 | \`stardown audio <mp3\\|m4a\\|opus>\` | تغییر فرمت پیش‌فرض استخراج صوت |
 | \`stardown concurrency <1-12>\` | تنظیم حداکثر تعداد دانلود همزمان |
 | \`stardown access <public\\|whitelist>\` | تغییر سیاست دسترسی کاربران بات |
+| \`stardown group [on\\|off\\|status]\` | فعال یا غیرفعال‌سازی دانلود خودکار بهترین کیفیت در گروه‌های تلگرام |
 | \`stardown channel <@username\\|off>\` | تنظیم یا حذف کانال عضویت اجباری |
 | \`stardown admins [show\\|add <id>\\|remove <id>]\` | افزودن یا حذف آیدی عددی ادمین‌ها بدون نیاز به ویرایش دستی |
 | \`stardown set-token\` | تغییر توکن بات تلگرام، اعتبارسنجی آنلاین با \`getMe\` و ری‌استارت خودکار |
@@ -2808,10 +2202,11 @@ ${wgetUpdateCmd}
 
 | دستور | دسترسی | توضیح |
 | :--- | :--- | :--- |
-| \`/start\` | همه کاربران | پیام خوش‌آمدگویی و نمایش سقف حجم فایل |
-| \`/help\` | همه کاربران | راهنمای ارسال لینک و انتخاب کیفیت |
-| \`/stats\` | فقط ادمین | نمایش تعداد دانلودها، حالت API، همزمانی و وضعیت پروکسی |
-| \`/update_ytdlp\` | فقط ادمین | بروزرسانی فوری \`yt-dlp\` از مخزن گیت‌هاب بدون نیاز به SSH |
+| \`/start\` | همه کاربران | کارت خوش‌آمدگویی تعاملی (Widget) و نمایش سقف حجم فایل و قابلیت گروه |
+| \`/help\` | همه کاربران | راهنمای ارسال لینک در پیوی و دانلود خودکار در گروه |
+| \`/stats\` | فقط ادمین | نمایش کارت آمار دانلودها، حالت API، همزمانی، وضعیت گروه و پروکسی‌ها |
+| \`/group [on\\|off]\` | فقط ادمین | روشن یا خاموش کردن دانلود خودکار بهترین کیفیت در گروه‌ها |
+| \`/update_core\` | فقط ادمین | بروزرسانی فوری هسته دانلودر بدون نیاز به SSH |
 | \`/allow <user_id>\` | فقط ادمین | افزودن کاربر جدید به لیست مجاز (در حالت \`whitelist\`) |
 
 ---
@@ -2838,6 +2233,7 @@ docker compose up -d --build
 | \`ADMIN_IDS\` | *(اختیاری)* | آیدی عددی ادمین‌ها جداشده با کاما (\`123456,789012\`) |
 | \`ACCESS_POLICY\` | \`${config.accessPolicy}\` | \`public\` (همه کاربران) یا \`whitelist\` (فقط ادمین و کاربران مجاز) |
 | \`FORCE_JOIN_CHANNEL\` | *(خالی)* | آیدی کانال عضویت اجباری (مثلاً \`@mychannel\`) |
+| \`GROUP_AUTO_DOWNLOAD\` | \`true\` | دانلود خودکار بهترین کیفیت هنگام ارسال لینک در گروه‌ها و سوپرگروه‌ها |
 | \`BOT_API_MODE\` | \`${config.botApiMode}\` | \`standard\` (۵۰ مگابایت) یا \`local_api\` (۲ گیگابایت) |
 | \`LOCAL_BOT_API_URL\` | *(خالی)* | آدرس سرور Local Bot API (مثلاً \`http://127.0.0.1:8081/bot\`) |
 | \`MAX_FILE_SIZE_MB\` | \`${maxMb}\` | سقف حجم مجاز هر فایل دانلودی به مگابایت |
@@ -2855,13 +2251,14 @@ docker compose up -d --build
 \`\`\`text
 ${repo}/
 ├── install.sh           # نصاب تک‌دستوره تعاملی لینوکس
-├── update.sh            # آپدیتر تک‌دستوره و امن برای نسخه‌های قدیمی و جدید
+├── update.sh            # آپدیتر تک‌دستوره و ایمن برای نسخه‌های قدیمی و جدید
 ├── stardown-cli.sh      # ابزار CLI مدیریت سرور (/usr/local/bin/stardown)
 ├── publish-github.sh    # اسکریپت ساخت و انتشار خودکار مخزن روی گیت‌هاب
-├── bot.py               # هسته بات تلگرام، کیبورد انتخاب کیفیت و پنل ادمین
-├── downloader.py        # موتور دانلود ناهمگام مبتنی بر yt-dlp و FFmpeg
+├── bot.py               # هسته بات تلگرام، دانلود خودکار در گروه، کیبورد کیفیت و پنل ادمین
+├── widgets.py           # کارت‌ها و ویجت‌های بومی Telegram Bot API (#widget) با Fallback خودکار HTML
+├── downloader.py        # موتور دانلود پرسرعت ۸ تکه‌ای با مدیریت خطای تمیز و پروکسی
 ├── config.py            # بارگذاری و اعتبارسنجی تنظیمات از .env
-├── requirements.txt     # وابستگی‌های پایتون (python-telegram-bot + yt-dlp)
+├── requirements.txt     # وابستگی‌های پایتون
 ├── Dockerfile           # ایمیج Docker با Python 3.12 و FFmpeg
 ├── docker-compose.yml   # پیکربندی اجرای داکری (پشتیبانی از Local Bot API)
 └── .env.example         # الگوی متغیرهای محیطی
@@ -2944,13 +2341,19 @@ export function generateStardownRepository(config: StardownConfig): GeneratedRep
     {
       path: 'bot.py',
       language: 'python',
-      summary: 'هسته اصلی بات تلگرام Stardown با کیبورد انتخاب کیفیت، نوار پیشرفت و پنل ادمین',
-      content: generateBotPy(config),
+      summary: 'هسته اصلی بات تلگرام Stardown با دانلود خودکار در گروه، همزمانی بالا، ویجت‌ها و پنل ادمین',
+      content: generateBotPy(),
+    },
+    {
+      path: 'widgets.py',
+      language: 'python',
+      summary: 'کارت‌ها و ویجت‌های بومی Telegram Bot API (#widget) برای مراحل دانلود، خوش‌آمدگویی و آمار با Fallback خودکار HTML',
+      content: generateWidgetsPy(),
     },
     {
       path: 'downloader.py',
       language: 'python',
-      summary: 'موتور دانلود ناهمگام مبتنی بر yt-dlp با پشتیبانی از FFmpeg، پروکسی و کوکی',
+      summary: 'موتور دانلود پرسرعت ۸ تکه‌ای ناهمگام با پشتیبانی از پروکسی اختصاصی، کوکی و مدیریت خطای تمیز',
       content: generateDownloaderPy(config),
     },
     {

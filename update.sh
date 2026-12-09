@@ -215,7 +215,7 @@ sync_repo_code() {
     # Copy updated tracked files and .git metadata without touching user data
     rm -rf "${INSTALL_DIR}/.git"
     cp -a "${tmp_clone}/.git" "${INSTALL_DIR}/.git"
-    for f in install.sh update.sh stardown-cli.sh publish-github.sh bot.py downloader.py config.py requirements.txt .env.example Dockerfile docker-compose.yml README.md .gitignore; do
+    for f in install.sh update.sh stardown-cli.sh publish-github.sh bot.py downloader.py widgets.py config.py requirements.txt .env.example Dockerfile docker-compose.yml README.md .gitignore; do
       if [[ -f "${tmp_clone}/${f}" ]]; then
         cp -f "${tmp_clone}/${f}" "${INSTALL_DIR}/${f}"
       fi

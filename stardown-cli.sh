@@ -124,6 +124,7 @@ cmd_help() {
   echo "  audio <mp3|m4a|opus>                Set audio extraction format"
   echo "  concurrency <1-12>                  Set maximum concurrent downloads"
   echo "  access <public|whitelist>           Set user access policy"
+  echo "  group [on|off|status]               Toggle automatic best-quality downloads in Telegram groups"
   echo "  channel <@username|off>             Set or disable force-join Telegram channel"
   echo "  admins [show|add <id>|remove <id>]  Manage admin Telegram user IDs"
   echo "  cookies [status|import|edit|clear]  Manage cookies.txt for Instagram/YouTube"
@@ -554,7 +555,7 @@ cmd_proxy() {
 }
 
 cmd_settings() {
-  local token api_mode max_mb local_url tg_proxy ytdlp_raw eff_ytdlp quality audio_fmt conc access_pol admins allowed channel
+  local token api_mode max_mb local_url tg_proxy ytdlp_raw eff_ytdlp quality audio_fmt conc access_pol group_auto admins allowed channel
   token="$(get_env_val BOT_TOKEN)"
   api_mode="$(get_env_val BOT_API_MODE)"
   max_mb="$(get_env_val MAX_FILE_SIZE_MB)"
@@ -566,6 +567,7 @@ cmd_settings() {
   audio_fmt="$(get_env_val AUDIO_FORMAT)"
   conc="$(get_env_val MAX_CONCURRENT_DOWNLOADS)"
   access_pol="$(get_env_val ACCESS_POLICY)"
+  group_auto="$(get_env_val GROUP_AUTO_DOWNLOAD)"
   admins="$(get_env_val ADMIN_IDS)"
   allowed="$(get_env_val ALLOWED_IDS)"
   channel="$(get_env_val FORCE_JOIN_CHANNEL)"
@@ -585,10 +587,38 @@ cmd_settings() {
   echo "  AUDIO_FORMAT              : ${audio_fmt:-mp3}"
   echo "  MAX_CONCURRENT_DOWNLOADS  : ${conc:-3}"
   echo "  ACCESS_POLICY             : ${access_pol:-public}"
+  echo "  GROUP_AUTO_DOWNLOAD       : ${group_auto:-true}"
   echo "  ADMIN_IDS                 : ${admins:-(none)}"
   [[ -n "${allowed}" ]] && echo "  ALLOWED_IDS               : ${allowed}"
   echo "  FORCE_JOIN_CHANNEL        : ${channel:-(disabled)}"
   echo "  COOKIES_FILE              : ${cookie_status}"
+}
+
+cmd_group() {
+  local action="${1:-status}"
+  case "${action}" in
+    status|show)
+      local current
+      current="$(get_env_val GROUP_AUTO_DOWNLOAD)"
+      info "Group auto-download (GROUP_AUTO_DOWNLOAD): ${current:-true}"
+      ;;
+    on|enable|true|1)
+      require_root_if_needed "group" "on"
+      set_env_val "GROUP_AUTO_DOWNLOAD" "true"
+      ok "Automatic best-quality downloads in Telegram groups enabled."
+      restart_service_quiet
+      ;;
+    off|disable|false|0)
+      require_root_if_needed "group" "off"
+      set_env_val "GROUP_AUTO_DOWNLOAD" "false"
+      ok "Automatic downloads in Telegram groups disabled."
+      restart_service_quiet
+      ;;
+    *)
+      err "Usage: stardown group [on|off|status]  (current: $(get_env_val GROUP_AUTO_DOWNLOAD || echo 'true'))"
+      exit 1
+      ;;
+  esac
 }
 
 cmd_set() {
@@ -878,9 +908,10 @@ cmd_settings_menu() {
     echo "  4) Test proxy connections          10) Access policy & force-join channel"
     echo "  5) API Mode (50MB vs 2GB Local)    11) Manage admin IDs"
     echo "  6) Update bot token (set-token)    12) Manage cookies.txt / Edit raw .env"
+    echo " 13) Group auto-download (on/off)"
     echo "  0) Back to main menu"
     echo ""
-    read -r -p "Select a setting [0-12]: " s_choice || break
+    read -r -p "Select a setting [0-13]: " s_choice || break
     case "${s_choice}" in
       1) cmd_settings || true ;;
       2) read -r -p "Telegram/Global Proxy URL (or 'off'): " p && cmd_proxy telegram "${p}" || true ;;
@@ -911,6 +942,7 @@ cmd_settings_menu() {
           ${EDITOR:-nano} "${ENV_FILE}" && chmod 600 "${ENV_FILE}" && restart_service_quiet
         fi
         ;;
+      13) read -r -p "Group auto-download ('on', 'off', or 'status'): " ga && cmd_group "${ga}" || true ;;
       0) break ;;
       *) warn "Invalid selection." ;;
     esac
@@ -990,6 +1022,7 @@ main() {
     audio)               cmd_audio "${1:-}" ;;
     concurrency)         cmd_concurrency "${1:-}" ;;
     access)              cmd_access "${1:-}" ;;
+    group)               cmd_group "${1:-status}" ;;
     channel)             cmd_channel "${1:-}" ;;
     admins)              cmd_admins "${1:-show}" "${2:-}" ;;
     cookies)             cmd_cookies "${1:-status}" "${2:-}" ;;

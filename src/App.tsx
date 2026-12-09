@@ -39,7 +39,7 @@ const NAV_ITEMS: Array<{
   {
     id: 'files',
     label: 'فایل‌های مخزن گیت‌هاب',
-    breadcrumb: 'سورس‌کد مخزن (۱۳ فایل)',
+    breadcrumb: 'سورس‌کد مخزن (۱۴ فایل)',
     icon: FolderCode,
   },
   {

@@ -85,7 +85,7 @@ test('generateStardownRepository produces complete repo reflecting yt-dlp and co
     includeSecretsInEnv: false,
   };
   const files = generateStardownRepository(cfg);
-  assert.equal(files.length, 13);
+  assert.equal(files.length, 14);
 
   const byPath = new Map(files.map((f) => [f.path, f]));
   const cliSh = byPath.get('stardown-cli.sh');
@@ -200,6 +200,7 @@ test('workspace root contains ready-to-push Stardown files for arimakomi/Stardow
     'stardown-cli.sh',
     'publish-github.sh',
     'bot.py',
+    'widgets.py',
     'downloader.py',
     'config.py',
     'requirements.txt',
@@ -231,6 +232,7 @@ test('workspace root contains ready-to-push Stardown files for arimakomi/Stardow
   assert.match(cliHelp, /set-token/);
   assert.match(cliHelp, /mode \[standard\|local\|status\]/);
   assert.match(cliHelp, /proxy ytdlp/);
+  assert.match(cliHelp, /group \[on\|off\|status\]/);
   assert.match(cliHelp, /quality <best\|1080\|720\|480>/);
   assert.match(cliHelp, /audio <mp3\|m4a\|opus>/);
   assert.match(cliHelp, /concurrency <1-12>/);
@@ -242,26 +244,103 @@ test('workspace root contains ready-to-push Stardown files for arimakomi/Stardow
   assert.match(botContent, /_is_endpoint_reachable/);
   assert.match(botContent, /_normalize_local_api_urls/);
   assert.match(botContent, /bootstrap_retries=-1/);
+  assert.match(botContent, /concurrent_updates\(True\)/);
+  assert.match(botContent, /connection_pool_size\(32\)/);
+  assert.match(botContent, /ChatType\.GROUP/);
+  assert.match(botContent, /ChatType\.SUPERGROUP/);
+  assert.match(botContent, /WidgetMessenger/);
   assert.doesNotMatch(botContent, /builder\.base_url\(f"\{base\}\/"\)/);
+
+  const widgetsContent = fs.readFileSync('widgets.py', 'utf8');
+  assert.match(widgetsContent, /sendWidget/);
+  assert.match(widgetsContent, /editMessageWidgetData/);
+  assert.match(widgetsContent, /TelegramWidget/);
+  assert.match(widgetsContent, /chatDataChanged/);
+  assert.match(widgetsContent, /--tg-theme-/);
+  assert.doesNotMatch(widgetsContent, /yt-dlp|yt_dlp|ffmpeg/i);
 
   const downloaderContent = fs.readFileSync('downloader.py', 'utf8');
   assert.match(downloaderContent, /effective_ytdlp_proxy/);
+  assert.match(downloaderContent, /"concurrent_fragment_downloads": 8/);
+  assert.match(downloaderContent, /"http_chunk_size":/);
+  assert.match(downloaderContent, /sanitize_user_error/);
 
   const envExampleContent = fs.readFileSync('.env.example', 'utf8');
   assert.match(envExampleContent, /YTDLP_PROXY_URL=/);
+  assert.match(envExampleContent, /GROUP_AUTO_DOWNLOAD=true/);
 
-  // Verify Settings.effective_ytdlp_proxy precedence in real Python
+  // Verify Settings, widgets.py (Bot API #widget templates + fallback), and downloader error sanitization in real Python
   execFileSync('python3', [
     '-c',
     `
 import sys, types
+
 dotenv_stub = types.ModuleType("dotenv")
 dotenv_stub.load_dotenv = lambda: None
 sys.modules["dotenv"] = dotenv_stub
+
+# Stub telegram & yt_dlp so widgets.py and downloader.py can be unit-tested without pip deps
+tg_mod = types.ModuleType("telegram")
+tg_mod.Bot = object
+tg_mod.InlineKeyboardMarkup = object
+tg_mod.Message = object
+tg_mod.ReplyParameters = object
+tg_const = types.ModuleType("telegram.constants")
+tg_const.ParseMode = type("ParseMode", (), {"HTML": "HTML"})
+tg_err = types.ModuleType("telegram.error")
+tg_err.BadRequest = type("BadRequest", (Exception,), {})
+tg_err.TelegramError = type("TelegramError", (Exception,), {})
+sys.modules["telegram"] = tg_mod
+sys.modules["telegram.constants"] = tg_const
+sys.modules["telegram.error"] = tg_err
+
+ytdlp_stub = types.ModuleType("yt_dlp")
+sys.modules["yt_dlp"] = ytdlp_stub
+
 import config
 assert config.Settings(proxy_url="socks5://127.0.0.1:1080", ytdlp_proxy_url="socks5://127.0.0.1:40000").effective_ytdlp_proxy == "socks5://127.0.0.1:40000"
 assert config.Settings(proxy_url="socks5://127.0.0.1:1080", ytdlp_proxy_url="").effective_ytdlp_proxy == "socks5://127.0.0.1:1080"
 assert config.Settings(proxy_url="socks5://127.0.0.1:1080", ytdlp_proxy_url="direct").effective_ytdlp_proxy == ""
+assert config.Settings().group_auto_download is True
+
+import gzip, widgets
+for name in ("WELCOME_WIDGET_HTML", "MEDIA_PREVIEW_WIDGET_HTML", "PROGRESS_WIDGET_HTML", "STATS_WIDGET_HTML", "HELP_WIDGET_HTML"):
+    tpl = getattr(widgets, name)
+    raw_bytes = tpl.encode("utf-8")
+    gz_bytes = gzip.compress(raw_bytes)
+    assert len(raw_bytes) < 32768, f"Widget {name} exceeds 32KB raw limit: {len(raw_bytes)}"
+    assert len(gz_bytes) < 4096, f"Widget {name} exceeds 4KB compressed limit: {len(gz_bytes)}"
+    assert "TelegramWidget" in tpl and "chatDataChanged" in tpl and "--tg-theme-" in tpl
+    assert "yt-dlp" not in tpl.lower() and "ffmpeg" not in tpl.lower()
+
+prog_html = widgets.render_progress_fallback_html({
+    "stage": "downloading",
+    "title": "Demo Video",
+    "quality": "1080p",
+    "pct": 65,
+    "speed": "4.2MB/s",
+    "eta": "00:05",
+    "size": "18.4 MB",
+})
+assert "65%" in prog_html and "Demo Video" in prog_html and "yt-dlp" not in prog_html.lower()
+
+welcome_html = widgets.render_welcome_fallback_html({"limit": "50 MB", "group": "فعال", "audio": "MP3"})
+assert "Stardown" in welcome_html and "50 MB" in welcome_html and "yt-dlp" not in welcome_html.lower()
+
+preview_html = widgets.render_media_preview_fallback_html({"title": "Clip", "platform": "YouTube", "uploader": "Ch", "duration": "01:20"})
+assert "Clip" in preview_html and "yt-dlp" not in preview_html.lower()
+
+stats_html = widgets.render_stats_fallback_html({"downloads": 12, "mode": "standard", "limit": "50 MB", "group": "فعال", "concurrency": 3})
+assert "12" in stats_html and "yt-dlp" not in stats_html.lower()
+
+help_html = widgets.render_help_fallback_html({"admin_hint": ""})
+assert "گروه" in help_html and "yt-dlp" not in help_html.lower()
+
+import downloader
+cleaned = downloader.sanitize_user_error(RuntimeError("ERROR: [youtube] yt-dlp failed: Sign in to confirm you're not a bot"))
+assert "yt-dlp" not in cleaned.lower() and "کوکی" in cleaned
+assert downloader.is_unsupported_media_error(RuntimeError("ERROR: Unsupported URL: https://example.com")) is True
+assert downloader.is_unsupported_media_error(RuntimeError("HTTP Error 403: Forbidden")) is False
 `,
   ]);
 

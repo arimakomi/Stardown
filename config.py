@@ -19,6 +19,13 @@ def _parse_int_set(raw: str) -> set[int]:
     return result
 
 
+def _parse_bool(raw: str, default: bool = True) -> bool:
+    cleaned = raw.strip().lower()
+    if not cleaned:
+        return default
+    return cleaned in {"1", "true", "yes", "on"}
+
+
 @dataclass(slots=True)
 class Settings:
     bot_name: str = "stardown"
@@ -27,6 +34,7 @@ class Settings:
     allowed_ids: set[int] = field(default_factory=set)
     access_policy: str = "public"
     force_join_channel: str = ""
+    group_auto_download: bool = True
     bot_api_mode: str = "standard"
     local_bot_api_url: str = ""
     max_file_size_mb: int = 50
@@ -64,6 +72,7 @@ class Settings:
             allowed_ids=_parse_int_set(os.getenv("ALLOWED_IDS", "")),
             access_policy=os.getenv("ACCESS_POLICY", "public").strip().lower(),
             force_join_channel=os.getenv("FORCE_JOIN_CHANNEL", "").strip(),
+            group_auto_download=_parse_bool(os.getenv("GROUP_AUTO_DOWNLOAD", "true"), default=True),
             bot_api_mode=os.getenv("BOT_API_MODE", "standard").strip().lower(),
             local_bot_api_url=os.getenv("LOCAL_BOT_API_URL", "").strip(),
             max_file_size_mb=int(os.getenv("MAX_FILE_SIZE_MB", "50")),
