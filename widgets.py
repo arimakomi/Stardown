@@ -94,7 +94,7 @@ _SHARED_CSS = (
 )
 
 _DATA_HELPER_JS = (
-    "function fa(s){return String(s).replace(/\d/g,function(d){return '۰۱۲۳۴۵۶۷۸۹'[d];});}"
+    "function fa(s){return String(s).replace(/\\d/g,function(d){return '۰۱۲۳۴۵۶۷۸۹'[d];});}"
     "function readData(){"
     "var raw=(window.TelegramWidget&&window.TelegramWidget.chatData)||'{}';"
     "if(typeof raw==='string'){try{return JSON.parse(raw);}catch(e){return {};}}"
@@ -477,12 +477,16 @@ def render_media_caption_html(
 
 
 def render_stats_fallback_html(data: dict[str, Any]) -> str:
+    access_line = ""
+    if data.get("access"):
+        access_line = f"├ 🔐 سطح دسترسی: <b>{esc(str(data['access']))}</b>\n"
     return (
         "⚙️ <b>پنل مدیریت اِستارداون (ویژه ادمین)</b>\n\n"
         "<blockquote>╭ <b>وضعیت لحظه‌ای سرور</b>\n"
-        f"├ ✅ دانلودهای موفق این نشست: <b>{esc(fa_num(data.get('downloads', 0)))}</b>\n"
+        f"├ ✅ کل دانلودهای موفق: <b>{esc(fa_num(data.get('downloads', 0)))}</b>\n"
         f"├ 📡 حالت اتصال تلگرام: <b>{esc(str(data.get('mode', 'استاندارد')))}</b> (سقف <b>{esc(str(data.get('limit', '۵۰ مگابایت')))}</b>)\n"
         f"├ 👥 دانلود خودکار در گروه: <b>{esc(str(data.get('group', 'فعال')))}</b>\n"
+        f"{access_line}"
         f"├ ⚡️ حداکثر دانلود همزمان: <b>{esc(fa_num(data.get('concurrency', 3)))}</b>\n"
         f"├ 🌐 اتصال تلگرام: <b>{esc(str(data.get('tg_proxy', 'مستقیم')))}</b>\n"
         f"╰ 🔀 اتصال دانلودر: <b>{esc(str(data.get('dl_proxy', 'مستقیم')))}</b></blockquote>"
@@ -494,7 +498,8 @@ def render_help_fallback_html(data: dict[str, Any]) -> str:
     text = (
         "📘 <b>راهنمای استفاده از اِستارداون</b>\n\n"
         "<blockquote>╭ <b>۱. دانلود در گفتگوی خصوصی</b>\n"
-        "╰ لینک هر ویدئو، ریلز، استوری یا موزیک را بفرستید و کیفیت دلخواه را انتخاب کنید.</blockquote>\n\n"
+        "├ لینک هر ویدئو، ریلز، استوری یا موزیک را بفرستید و کیفیت دلخواه را انتخاب کنید.\n"
+        "╰ همچنین می‌توانید تا ۴ لینک را همزمان در یک پیام بفرستید تا یک‌جا دانلود شوند.</blockquote>\n\n"
         "<blockquote>╭ <b>۲. دانلود در گروه‌ها</b>\n"
         "├ بات را به گروه اضافه و ادمین کنید تا هر لینک خودکار با بهترین کیفیت دانلود شود.\n"
         "╰ همچنین می‌توانید با دستور <code>/dl لینک</code> یا ریپلای <code>/dl</code> روی هر پیام لینک‌دار، فایل را دریافت کنید.</blockquote>"
@@ -517,6 +522,15 @@ class WidgetMessenger:
     def __init__(self) -> None:
         self._widget_supported: bool | None = None
         self._chat_cooldown_until: dict[int, float] = {}
+        self._last_payload_hash: dict[tuple[int, int], int] = {}
+
+    def prune_state(self) -> None:
+        now = time.monotonic()
+        expired = [cid for cid, until in self._chat_cooldown_until.items() if until <= now]
+        for cid in expired:
+            self._chat_cooldown_until.pop(cid, None)
+        if len(self._last_payload_hash) > 1024:
+            self._last_payload_hash.clear()
 
     async def send(
         self,
@@ -532,10 +546,11 @@ class WidgetMessenger:
         message_thread_id: int | None = None,
     ) -> WidgetHandle:
         if allow_widget and self._widget_supported is not False:
+            raw_json = json.dumps(data, ensure_ascii=False)
             payload: dict[str, Any] = {
                 "chat_id": chat_id,
                 "html": widget_html,
-                "chat_data": json.dumps(data, ensure_ascii=False),
+                "chat_data": raw_json,
             }
             if reply_markup is not None:
                 payload["reply_markup"] = reply_markup.to_dict()
@@ -548,9 +563,11 @@ class WidgetMessenger:
                 resp = await bot.do_api_request("sendWidget", api_kwargs=payload)
                 if isinstance(resp, dict) and resp.get("message_id"):
                     self._widget_supported = True
+                    mid = int(resp["message_id"])
+                    self._last_payload_hash[(chat_id, mid)] = hash(raw_json)
                     return WidgetHandle(
                         chat_id=chat_id,
-                        message_id=int(resp["message_id"]),
+                        message_id=mid,
                         is_widget=True,
                     )
             except TelegramError as exc:
@@ -583,6 +600,7 @@ class WidgetMessenger:
                 send_kwargs.pop("message_thread_id", None)
                 msg = await bot.send_message(**send_kwargs)
 
+        self._last_payload_hash[(chat_id, msg.message_id)] = hash(fallback_html)
         return WidgetHandle(chat_id=chat_id, message_id=msg.message_id, is_widget=False)
 
     async def update(
@@ -599,15 +617,21 @@ class WidgetMessenger:
         if not force and now < self._chat_cooldown_until.get(handle.chat_id, 0.0):
             return
 
+        key = (handle.chat_id, handle.message_id)
         if handle.is_widget:
+            raw_json = json.dumps(data, ensure_ascii=False)
+            h_val = hash(raw_json)
+            if self._last_payload_hash.get(key) == h_val and reply_markup is None:
+                return
             payload: dict[str, Any] = {
                 "chat_id": handle.chat_id,
                 "message_id": handle.message_id,
-                "chat_data": json.dumps(data, ensure_ascii=False),
+                "chat_data": raw_json,
             }
             for attempt in range(2 if force else 1):
                 try:
                     await bot.do_api_request("editMessageWidgetData", api_kwargs=payload)
+                    self._last_payload_hash[key] = h_val
                     return
                 except RetryAfter as exc:
                     wait_s = float(exc.retry_after)
@@ -620,6 +644,9 @@ class WidgetMessenger:
                     logger.debug("editMessageWidgetData skipped: %s", exc)
                     return
 
+        h_val = hash(fallback_html)
+        if self._last_payload_hash.get(key) == h_val and reply_markup is None:
+            return
         for attempt in range(2 if force else 1):
             try:
                 await bot.edit_message_text(
@@ -630,6 +657,7 @@ class WidgetMessenger:
                     reply_markup=reply_markup,
                     disable_web_page_preview=True,
                 )
+                self._last_payload_hash[key] = h_val
                 return
             except RetryAfter as exc:
                 wait_s = float(exc.retry_after)
@@ -642,8 +670,8 @@ class WidgetMessenger:
                 logger.debug("edit_message_text skipped: %s", exc)
                 return
 
-    @staticmethod
-    async def delete(bot: Bot, handle: WidgetHandle) -> None:
+    async def delete(self, bot: Bot, handle: WidgetHandle) -> None:
+        self._last_payload_hash.pop((handle.chat_id, handle.message_id), None)
         try:
             await bot.delete_message(chat_id=handle.chat_id, message_id=handle.message_id)
         except TelegramError:

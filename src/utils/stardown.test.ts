@@ -569,6 +569,74 @@ tmp_file = tmp_dir / "video.mp4"
 tmp_file.write_bytes(b"test")
 downloader.StardownExtractor.cleanup(tmp_dir, tmp_file)
 assert not tmp_file.exists() and not tmp_dir.exists()
+
+# Verify URL normalization rewrites fxtwitter/ddinstagram/vxtiktok & strips tracking params
+assert downloader.normalize_media_url("https://fxtwitter.com/user/status/12345?utm_source=tg&s=20") == "https://x.com/user/status/12345?s=20"
+assert downloader.normalize_media_url("https://ddinstagram.com/reel/ABC123/?igsh=xyz987") == "https://www.instagram.com/reel/ABC123/"
+assert downloader.normalize_media_url("https://youtu.be/dQw4w9WgXcQ?si=track123&t=42") == "https://youtu.be/dQw4w9WgXcQ?t=42"
+assert downloader.is_likely_media_url("https://fixupx.com/someone/status/999") is True
+assert downloader.is_likely_media_url("https://ddinstagram.com/p/xyz/") is True
+
+# Verify TTL Probe Cache, per-quality size estimation, and <1ms zero-reprobe stream selection
+ext_inst = downloader.StardownExtractor(s)
+sample_entry = {
+    "title": "Sample 4K Clip",
+    "uploader": "TechChannel",
+    "extractor_key": "Youtube",
+    "duration": 100,
+    "thumbnail": "https://i.ytimg.com/vi/abc/maxresdefault.jpg",
+    "formats": [
+        {"format_id": "140", "url": "https://cdn.example.com/a.m4a", "protocol": "https", "ext": "m4a", "vcodec": "none", "acodec": "mp4a.40.2", "abr": 128, "filesize": 1_600_000},
+        {"format_id": "136", "url": "https://cdn.example.com/v720.mp4", "protocol": "https", "ext": "mp4", "vcodec": "avc1.4d401f", "acodec": "none", "height": 720, "width": 1280, "filesize": 12_000_000},
+        {"format_id": "137", "url": "https://cdn.example.com/v1080.mp4", "protocol": "https", "ext": "mp4", "vcodec": "avc1.640028", "acodec": "none", "height": 1080, "width": 1920, "filesize": 24_000_000},
+    ],
+}
+norm_sample_url = downloader.normalize_media_url("https://youtu.be/sample123?si=abc")
+ext_inst._put_cached_info(norm_sample_url, sample_entry)
+probed_cached = _aio.run(ext_inst.probe("https://youtu.be/sample123?si=different_tracking"))
+assert probed_cached.title == "Sample 4K Clip"
+assert probed_cached.max_height == 1080
+assert probed_cached.quality_sizes["1080"] == 25_600_000
+assert probed_cached.quality_sizes["720"] == 13_600_000
+assert probed_cached.quality_sizes["audio"] == 1_600_000
+picked_720 = ext_inst._select_cached_streams(sample_entry, "720", has_ffmpeg=True)
+assert picked_720 is not None and len(picked_720) == 2 and picked_720[0]["height"] == 720
+picked_aud = ext_inst._select_cached_streams(sample_entry, "audio", has_ffmpeg=True)
+assert picked_aud is not None and len(picked_aud) == 1 and picked_aud[0]["ext"] == "m4a"
+
+# Verify multi-URL extraction, smart quality keyboard with size & cover button, and persistent state.json
+multi_msg = types.SimpleNamespace(
+    text="اول https://youtu.be/aaa111 دوم https://www.instagram.com/reel/bbb222/ تکرار https://youtu.be/aaa111",
+    caption=None,
+    entities=None,
+    caption_entities=None,
+)
+assert stardown_bot.extract_all_urls(multi_msg) == ["https://youtu.be/aaa111", "https://www.instagram.com/reel/bbb222/"]
+kb = b._build_quality_keyboard("req1", probed_cached)
+kb_texts = [btn.text for row in kb.inline_keyboard for btn in row]
+assert any("۱۰۸۰p" in t and "مگابایت" in t for t in kb_texts), f"Missing size on 1080p button: {kb_texts}"
+assert any("کاور" in t for t in kb_texts), f"Missing cover button: {kb_texts}"
+
+state_dir = pathlib.Path(tempfile.mkdtemp(prefix="stardown-state-"))
+state_path = state_dir / "state.json"
+s_p1 = config.Settings(bot_token="123:abc", admin_ids={999}, state_file=state_path)
+b_p1 = stardown_bot.StardownBot(s_p1)
+b_p1.total_downloads = 42
+b_p1.settings.allowed_ids.add(777888)
+b_p1.settings.access_policy = "whitelist"
+b_p1._save_state()
+
+s_p2 = config.Settings(bot_token="123:abc", admin_ids={999}, state_file=state_path)
+b_p2 = stardown_bot.StardownBot(s_p2)
+assert b_p2.total_downloads == 42
+assert 777888 in b_p2.settings.allowed_ids
+assert b_p2._is_authorized(777888) is True
+assert b_p2._is_authorized(111222) is False
+ext_inst.shutdown()
+b_p1.extractor.shutdown()
+b_p2.extractor.shutdown()
+b.extractor.shutdown()
+downloader.StardownExtractor.cleanup(state_dir)
 `,
   ]);
 
@@ -607,4 +675,15 @@ assert not tmp_file.exists() and not tmp_dir.exists()
   assert.match(readmeContent, /stardown doctor/);
   assert.match(readmeContent, /stardown test/);
   assert.match(readmeContent, /stardown proxy/);
+
+  // Ensure every generated repo file in root stays 100% synced with generateStardownRepository(DEFAULT_STARDOWN_CONFIG)
+  for (const gen of generateStardownRepository(DEFAULT_STARDOWN_CONFIG)) {
+    if (gen.path === '.gitignore') continue;
+    const diskContent = fs.readFileSync(gen.path, 'utf8').replace(/\r\n/g, '\n');
+    assert.equal(
+      diskContent,
+      gen.content.replace(/\r\n/g, '\n'),
+      `Root file ${gen.path} is out of sync with generateStardownRepository`
+    );
+  }
 });

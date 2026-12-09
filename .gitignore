@@ -2,6 +2,7 @@ node_modules/
 build/
 dist/
 coverage/
+.aistudio/
 .DS_Store
 *.log
 .env*
@@ -13,5 +14,6 @@ __pycache__/
 *.pyc
 downloads/
 data/cookies.txt
+data/state.json
 *.part
 

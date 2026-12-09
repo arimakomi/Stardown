@@ -7,12 +7,15 @@ import logging
 import re
 import shutil
 import subprocess
+import threading
 import time
+import urllib.request
 import uuid
-from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Coroutine
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 import yt_dlp
 
@@ -30,6 +33,8 @@ _PLATFORM_FA_MAP: dict[str, str] = {
     "twitter": "ایکس (توییتر)",
     "x": "ایکس (توییتر)",
     "aparat": "آپارات",
+    "namasha": "نماشا",
+    "telewebion": "تلوبیون",
     "soundcloud": "ساندکلود",
     "reddit": "ردیت",
     "pinterest": "پینترست",
@@ -42,7 +47,15 @@ _PLATFORM_FA_MAP: dict[str, str] = {
     "spotify": "اسپاتیفای",
     "bilibili": "بیلی‌بیلی",
     "threads": "تردز",
+    "bluesky": "بلواسکای",
     "snapchat": "اسنپ‌چت",
+    "bandcamp": "بندکمپ",
+    "mixcloud": "میکس‌کلود",
+    "kick": "کیک",
+    "rumble": "رامبل",
+    "streamable": "استریمبل",
+    "imgur": "ایمگور",
+    "coub": "کوب",
     "generic": "لینک مستقیم",
 }
 
@@ -52,6 +65,8 @@ _PLATFORM_EMOJI_MAP: dict[str, str] = {
     "تیک‌تاک": "🎵",
     "ایکس (توییتر)": "𝕏",
     "آپارات": "🎬",
+    "نماشا": "🎞",
+    "تلوبیون": "📺",
     "ساندکلود": "☁️",
     "ردیت": "🟠",
     "پینترست": "📌",
@@ -61,8 +76,47 @@ _PLATFORM_EMOJI_MAP: dict[str, str] = {
     "تلگرام": "✈️",
     "اسپاتیفای": "🎧",
     "تردز": "🧵",
+    "بلواسکای": "🦋",
+    "بندکمپ": "🎶",
+    "میکس‌کلود": "🎛",
     "لینک مستقیم": "🔗",
 }
+
+_PROXY_HOST_REWRITES: dict[str, str] = {
+    "fxtwitter.com": "x.com",
+    "vxtwitter.com": "x.com",
+    "fixupx.com": "x.com",
+    "fixvx.com": "x.com",
+    "twittpr.com": "x.com",
+    "girlcockx.com": "x.com",
+    "ddinstagram.com": "www.instagram.com",
+    "kkinstagram.com": "www.instagram.com",
+    "eeinstagram.com": "www.instagram.com",
+    "instagramez.com": "www.instagram.com",
+    "vxtiktok.com": "www.tiktok.com",
+    "tnktok.com": "www.tiktok.com",
+    "tfxktok.com": "www.tiktok.com",
+    "rxddit.com": "www.reddit.com",
+    "vxreddit.com": "www.reddit.com",
+}
+
+_STRIP_TRACKING_PARAMS: frozenset[str] = frozenset(
+    {
+        "igsh",
+        "igshid",
+        "utm_source",
+        "utm_medium",
+        "utm_campaign",
+        "utm_term",
+        "utm_content",
+        "si",
+        "fbclid",
+        "gclid",
+        "_r",
+        "_t",
+        "checksum",
+    }
+)
 
 _KNOWN_MEDIA_HOSTS: tuple[str, ...] = (
     "youtube.com",
@@ -70,20 +124,34 @@ _KNOWN_MEDIA_HOSTS: tuple[str, ...] = (
     "music.youtube.com",
     "instagram.com",
     "instagr.am",
+    "ddinstagram.com",
+    "kkinstagram.com",
+    "eeinstagram.com",
+    "instagramez.com",
     "tiktok.com",
     "vm.tiktok.com",
     "vt.tiktok.com",
+    "vxtiktok.com",
+    "tnktok.com",
+    "tfxktok.com",
     "twitter.com",
     "x.com",
     "t.co",
     "vxtwitter.com",
     "fxtwitter.com",
+    "fixupx.com",
+    "fixvx.com",
+    "twittpr.com",
     "aparat.com",
+    "namasha.com",
+    "telewebion.com",
     "soundcloud.com",
     "on.soundcloud.com",
     "reddit.com",
     "redd.it",
     "v.redd.it",
+    "rxddit.com",
+    "vxreddit.com",
     "pinterest.com",
     "pin.it",
     "facebook.com",
@@ -100,12 +168,17 @@ _KNOWN_MEDIA_HOSTS: tuple[str, ...] = (
     "vkvideo.ru",
     "threads.net",
     "threads.com",
+    "bsky.app",
     "snapchat.com",
     "likee.video",
     "kwai.com",
     "rumble.com",
     "kick.com",
     "streamable.com",
+    "bandcamp.com",
+    "mixcloud.com",
+    "imgur.com",
+    "coub.com",
     "ok.ru",
 )
 
@@ -121,6 +194,7 @@ _DIRECT_MEDIA_EXTS: tuple[str, ...] = (
     ".opus",
     ".flac",
     ".wav",
+    ".aac",
     ".m3u8",
 )
 
@@ -146,6 +220,35 @@ def to_persian_digits(value: str | int | float) -> str:
     return str(value).translate(_PERSIAN_DIGITS)
 
 
+def normalize_media_url(url: str) -> str:
+    """Rewrite Telegram embed/fixup proxy domains (fxtwitter, ddinstagram, etc.) & strip pure tracking params."""
+    raw = (url or "").strip()
+    if not raw:
+        return raw
+    try:
+        parsed = urlparse(raw)
+        host = (parsed.hostname or "").lower()
+        if not host:
+            return raw
+        bare_host = host[4:] if host.startswith("www.") else host
+        target_host = _PROXY_HOST_REWRITES.get(bare_host) or _PROXY_HOST_REWRITES.get(host)
+        netloc = parsed.netloc
+        if target_host:
+            netloc = f"{target_host}:{parsed.port}" if parsed.port else target_host
+            host = target_host.lower()
+
+        query = parsed.query
+        is_social = any(host == h or host.endswith(f".{h}") for h in _KNOWN_MEDIA_HOSTS)
+        if query and is_social:
+            pairs = [(k, v) for k, v in parse_qsl(query, keep_blank_values=True) if k.lower() not in _STRIP_TRACKING_PARAMS]
+            query = urlencode(pairs, doseq=True)
+
+        scheme = parsed.scheme or "https"
+        return urlunparse((scheme, netloc, parsed.path, parsed.params, query, ""))
+    except Exception:
+        return raw
+
+
 def localize_platform(raw_extractor: str | None) -> str:
     if not raw_extractor:
         return "رسانه آنلاین"
@@ -165,7 +268,7 @@ def platform_emoji(fa_platform: str) -> str:
 def is_likely_media_url(url: str) -> bool:
     """Fast heuristic so groups show instant progress for media links without spamming normal web URLs."""
     try:
-        parsed = urlparse(url)
+        parsed = urlparse(normalize_media_url(url))
         host = (parsed.hostname or "").lower()
         path = (parsed.path or "").lower()
     except Exception:
@@ -243,6 +346,8 @@ class MediaInfo:
     upload_date: str = ""
     max_height: int = 0
     est_size_bytes: int = 0
+    quality_sizes: dict[str, int] = field(default_factory=dict)
+    is_audio_only: bool = False
 
 
 @dataclass(slots=True)
@@ -484,10 +589,84 @@ def is_unsupported_media_error(exc: Exception) -> bool:
     )
 
 
+def _estimate_fmt_bytes(fmt: dict[str, Any], duration: int) -> int:
+    sz = int(fmt.get("filesize") or fmt.get("filesize_approx") or 0)
+    if sz > 0:
+        return sz
+    bitrate_kbps = float(fmt.get("tbr") or fmt.get("vbr") or fmt.get("abr") or 0.0)
+    if bitrate_kbps > 0 and duration > 0:
+        return int(bitrate_kbps * 125.0 * duration)
+    return 0
+
+
+def _is_direct_http_fmt(fmt: dict[str, Any]) -> bool:
+    proto = str(fmt.get("protocol") or "").lower()
+    st_url = str(fmt.get("url") or "")
+    if proto not in {"http", "https"} or not st_url.startswith(("http://", "https://")):
+        return False
+    low_url = st_url.lower()
+    return ".m3u8" not in low_url and ".mpd" not in low_url
+
+
 class StardownExtractor:
+    _CACHE_TTL: float = 600.0
+    _CACHE_MAX_ITEMS: int = 256
+
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self._semaphore = asyncio.Semaphore(settings.max_concurrent_downloads)
+        self._probe_pool = ThreadPoolExecutor(
+            max_workers=max(4, settings.max_concurrent_downloads * 2),
+            thread_name_prefix="sd-probe",
+        )
+        self._download_pool = ThreadPoolExecutor(
+            max_workers=max(4, settings.max_concurrent_downloads + 2),
+            thread_name_prefix="sd-dl",
+        )
+        self._info_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._cache_lock = threading.Lock()
+
+    def _get_cached_info(self, norm_url: str) -> dict[str, Any] | None:
+        now = time.monotonic()
+        with self._cache_lock:
+            cached = self._info_cache.get(norm_url)
+            if cached is None:
+                return None
+            ts, entry = cached
+            if (now - ts) > self._CACHE_TTL:
+                self._info_cache.pop(norm_url, None)
+                return None
+            return entry
+
+    def _put_cached_info(self, norm_url: str, entry: dict[str, Any]) -> None:
+        now = time.monotonic()
+        with self._cache_lock:
+            if len(self._info_cache) >= self._CACHE_MAX_ITEMS:
+                expired = [k for k, (ts, _) in self._info_cache.items() if (now - ts) > self._CACHE_TTL]
+                for k in expired:
+                    self._info_cache.pop(k, None)
+                if len(self._info_cache) >= self._CACHE_MAX_ITEMS:
+                    oldest_key = min(self._info_cache, key=lambda k: self._info_cache[k][0])
+                    self._info_cache.pop(oldest_key, None)
+            self._info_cache[norm_url] = (now, entry)
+
+    def invalidate_cache(self, url: str) -> None:
+        norm = normalize_media_url(url)
+        with self._cache_lock:
+            self._info_cache.pop(norm, None)
+            self._info_cache.pop(url, None)
+
+    def purge_expired_cache(self) -> int:
+        now = time.monotonic()
+        with self._cache_lock:
+            expired = [k for k, (ts, _) in self._info_cache.items() if (now - ts) > self._CACHE_TTL]
+            for k in expired:
+                self._info_cache.pop(k, None)
+            return len(expired)
+
+    def shutdown(self) -> None:
+        self._probe_pool.shutdown(wait=False, cancel_futures=True)
+        self._download_pool.shutdown(wait=False, cancel_futures=True)
 
     def _base_options(self) -> dict[str, Any]:
         opts: dict[str, Any] = {
@@ -515,7 +694,88 @@ class StardownExtractor:
             opts["cookiefile"] = str(self.settings.cookies_file)
         return opts
 
+    def _build_media_info(self, url: str, entry: dict[str, Any], *, is_playlist: bool = False) -> MediaInfo:
+        formats = entry.get("formats") or []
+        duration = int(entry.get("duration") or 0)
+        max_height = int(entry.get("height") or 0)
+        est_size = _estimate_fmt_bytes(entry, duration)
+        has_video = max_height > 0 or str(entry.get("vcodec") or "none") != "none"
+
+        best_audio_sz = 0
+        best_vid_by_cap: dict[int, int] = {480: 0, 720: 0, 1080: 0, 99999: 0}
+        best_prog_by_cap: dict[int, int] = {480: 0, 720: 0, 1080: 0, 99999: 0}
+
+        for fmt in formats:
+            vcodec = str(fmt.get("vcodec") or "none")
+            acodec = str(fmt.get("acodec") or "none")
+            h = int(fmt.get("height") or 0)
+            sz = _estimate_fmt_bytes(fmt, duration)
+            if h > max_height:
+                max_height = h
+            if vcodec != "none" or h > 0:
+                has_video = True
+            if sz > est_size and (h <= 1080 or h == 0):
+                est_size = sz
+
+            if vcodec == "none" and acodec != "none":
+                if sz > best_audio_sz:
+                    best_audio_sz = sz
+            elif vcodec != "none" and acodec == "none" and h > 0:
+                for cap in (480, 720, 1080, 99999):
+                    if h <= cap and sz > best_vid_by_cap[cap]:
+                        best_vid_by_cap[cap] = sz
+            elif vcodec != "none" and acodec != "none":
+                for cap in (480, 720, 1080, 99999):
+                    if (h == 0 or h <= cap) and sz > best_prog_by_cap[cap]:
+                        best_prog_by_cap[cap] = sz
+
+        quality_sizes: dict[str, int] = {}
+        if best_audio_sz > 0:
+            quality_sizes["audio"] = best_audio_sz
+        elif not has_video and est_size > 0:
+            quality_sizes["audio"] = est_size
+
+        for label, cap in (("480", 480), ("720", 720), ("1080", 1080), ("best", 99999)):
+            dash_sz = (best_vid_by_cap[cap] + best_audio_sz) if best_vid_by_cap[cap] > 0 else 0
+            prog_sz = best_prog_by_cap[cap]
+            chosen = dash_sz or prog_sz
+            if chosen > 0:
+                quality_sizes[label] = chosen
+
+        if est_size <= 0:
+            est_size = quality_sizes.get("1080") or quality_sizes.get("best") or quality_sizes.get("audio") or 0
+
+        best_thumb = entry.get("thumbnail")
+        thumbs = entry.get("thumbnails")
+        if isinstance(thumbs, list) and thumbs:
+            valid_thumbs = [t for t in thumbs if isinstance(t, dict) and str(t.get("url") or "").startswith(("http://", "https://"))]
+            if valid_thumbs:
+                valid_thumbs.sort(key=lambda t: (int(t.get("preference") or 0), int(t.get("width") or 0), int(t.get("height") or 0)))
+                best_thumb = str(valid_thumbs[-1]["url"])
+
+        return MediaInfo(
+            url=url,
+            title=(entry.get("title") or "رسانه بدون عنوان")[:160],
+            uploader=str(entry.get("uploader") or entry.get("channel") or "نامشخص")[:60],
+            platform=localize_platform(entry.get("extractor_key")),
+            duration=duration,
+            thumbnail=best_thumb,
+            is_playlist=is_playlist,
+            view_count=int(entry.get("view_count") or 0),
+            like_count=int(entry.get("like_count") or 0),
+            upload_date=format_upload_date_persian(entry.get("upload_date")),
+            max_height=max_height,
+            est_size_bytes=est_size,
+            quality_sizes=quality_sizes,
+            is_audio_only=(not has_video and max_height == 0),
+        )
+
     async def probe(self, url: str) -> MediaInfo:
+        norm_url = normalize_media_url(url)
+        cached = self._get_cached_info(norm_url)
+        if cached is not None:
+            return self._build_media_info(norm_url, cached, is_playlist=False)
+
         loop = asyncio.get_running_loop()
 
         def _extract() -> dict[str, Any]:
@@ -525,40 +785,98 @@ class StardownExtractor:
                 "socket_timeout": 15,
             }
             with yt_dlp.YoutubeDL(opts) as ydl:
-                return ydl.extract_info(url, download=False)
+                return ydl.extract_info(norm_url, download=False)
 
-        raw = await asyncio.wait_for(loop.run_in_executor(None, _extract), timeout=45)
+        raw = await asyncio.wait_for(loop.run_in_executor(self._probe_pool, _extract), timeout=45)
         if not raw:
             raise ValueError("هیچ رسانه‌ای در این لینک پیدا نشد.")
 
         is_playlist = raw.get("_type") == "playlist"
         entry = raw["entries"][0] if is_playlist and raw.get("entries") else raw
+        if isinstance(entry, dict):
+            self._put_cached_info(norm_url, entry)
+        return self._build_media_info(norm_url, entry, is_playlist=is_playlist)
 
-        formats = entry.get("formats") or []
-        max_height = int(entry.get("height") or 0)
-        est_size = int(entry.get("filesize") or entry.get("filesize_approx") or 0)
-        for fmt in formats:
-            h = int(fmt.get("height") or 0)
-            if h > max_height:
-                max_height = h
-            sz = int(fmt.get("filesize") or fmt.get("filesize_approx") or 0)
-            if sz > est_size and (h <= 1080 or h == 0):
-                est_size = sz
+    def _select_cached_streams(
+        self,
+        entry: dict[str, Any],
+        preset: str,
+        *,
+        has_ffmpeg: bool,
+    ) -> list[dict[str, Any]] | None:
+        """Select optimal direct HTTP/HTTPS stream(s) directly from cached probe info in <1ms (zero network I/O)."""
+        formats = [f for f in (entry.get("formats") or []) if isinstance(f, dict) and _is_direct_http_fmt(f)]
+        if not formats:
+            if _is_direct_http_fmt(entry):
+                return [entry]
+            return None
 
-        return MediaInfo(
-            url=url,
-            title=(entry.get("title") or "رسانه بدون عنوان")[:160],
-            uploader=str(entry.get("uploader") or entry.get("channel") or "نامشخص")[:60],
-            platform=localize_platform(entry.get("extractor_key")),
-            duration=int(entry.get("duration") or 0),
-            thumbnail=entry.get("thumbnail"),
-            is_playlist=is_playlist,
-            view_count=int(entry.get("view_count") or 0),
-            like_count=int(entry.get("like_count") or 0),
-            upload_date=format_upload_date_persian(entry.get("upload_date")),
-            max_height=max_height,
-            est_size_bytes=est_size,
-        )
+        duration = int(entry.get("duration") or 0)
+        max_bytes = self.settings.max_file_size_mb * 1024 * 1024
+
+        audio_only = [f for f in formats if str(f.get("vcodec") or "none") == "none" and str(f.get("acodec") or "none") != "none"]
+        video_only = [f for f in formats if str(f.get("vcodec") or "none") != "none" and str(f.get("acodec") or "none") == "none"]
+        progressive = [f for f in formats if str(f.get("vcodec") or "none") != "none" and str(f.get("acodec") or "none") != "none"]
+
+        def _audio_score(f: dict[str, Any]) -> tuple[int, float, int]:
+            ext = str(f.get("ext") or "").lower()
+            ac = str(f.get("acodec") or "").lower()
+            target = self.settings.audio_format
+            ext_match = 2 if (ext == target or (target == "opus" and "opus" in ac)) else (1 if ext == "m4a" else 0)
+            abr = float(f.get("abr") or f.get("tbr") or 0.0)
+            return (ext_match, abr, _estimate_fmt_bytes(f, duration))
+
+        if preset == "audio":
+            if not has_ffmpeg:
+                return None
+            if audio_only:
+                best_a = max(audio_only, key=_audio_score)
+                return [best_a]
+            if progressive:
+                best_p = max(progressive, key=lambda f: float(f.get("abr") or f.get("tbr") or 0.0))
+                return [best_p]
+            return None
+
+        height_cap = {"1080": 1080, "720": 720, "480": 480}.get(preset, 1080 if self.settings.max_file_size_mb <= 50 else 99999)
+
+        def _video_score(f: dict[str, Any]) -> tuple[int, int, int, float]:
+            h = int(f.get("height") or 0)
+            vc = str(f.get("vcodec") or "").lower()
+            ext = str(f.get("ext") or "").lower()
+            is_h264 = 1 if (vc.startswith("avc1") or "h264" in vc) else 0
+            is_mp4 = 1 if ext == "mp4" else 0
+            tbr = float(f.get("vbr") or f.get("tbr") or 0.0)
+            return (h, is_h264, is_mp4, tbr)
+
+        best_audio = max(audio_only, key=lambda f: (1 if str(f.get("ext") or "").lower() == "m4a" else 0, float(f.get("abr") or f.get("tbr") or 0.0))) if audio_only else None
+        audio_sz = _estimate_fmt_bytes(best_audio, duration) if best_audio else 0
+
+        cand_vo = [
+            f for f in video_only
+            if (int(f.get("height") or 0) <= height_cap or height_cap >= 99999)
+            and (_estimate_fmt_bytes(f, duration) == 0 or (_estimate_fmt_bytes(f, duration) + audio_sz) <= max_bytes)
+        ]
+        cand_prog = [
+            f for f in progressive
+            if (int(f.get("height") or 0) <= height_cap or height_cap >= 99999)
+            and (_estimate_fmt_bytes(f, duration) == 0 or _estimate_fmt_bytes(f, duration) <= max_bytes)
+        ]
+
+        best_vo = max(cand_vo, key=_video_score) if (cand_vo and best_audio and has_ffmpeg) else None
+        best_pr = max(cand_prog, key=_video_score) if cand_prog else None
+
+        if best_vo and best_pr:
+            h_vo = int(best_vo.get("height") or 0)
+            h_pr = int(best_pr.get("height") or 0)
+            # Prefer single progressive MP4 when height is equal (zero FFmpeg merge step!)
+            if h_pr >= h_vo and str(best_pr.get("ext") or "").lower() == "mp4":
+                return [best_pr]
+            return [best_vo, best_audio]  # type: ignore[list-item]
+        if best_vo and best_audio:
+            return [best_vo, best_audio]
+        if best_pr:
+            return [best_pr]
+        return None
 
     def _format_selector(self, preset: str) -> tuple[str, list[dict[str, Any]], bool]:
         if preset == "audio":
@@ -608,6 +926,91 @@ class StardownExtractor:
             return None
         return aria2
 
+    def _download_thumbnail_only(
+        self,
+        norm_url: str,
+        work_dir: Path,
+        started_at: float,
+        emit_fn: Callable[[ProgressUpdate], None],
+    ) -> DownloadResult:
+        info = self._get_cached_info(norm_url)
+        if info is None:
+            opts = {**self._base_options(), "skip_download": True, "socket_timeout": 15}
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                raw = ydl.extract_info(norm_url, download=False)
+            if not raw:
+                raise ValueError("هیچ رسانه‌ای در این لینک پیدا نشد.")
+            info = raw["entries"][0] if raw.get("_type") == "playlist" and raw.get("entries") else raw
+            if isinstance(info, dict):
+                self._put_cached_info(norm_url, info)
+
+        media_info = self._build_media_info(norm_url, info)
+        if not media_info.thumbnail:
+            raise ValueError("تصویر کاور برای این لینک یافت نشد.")
+
+        emit_fn(
+            ProgressUpdate(
+                stage="downloading",
+                pct=45.0,
+                speed="دریافت مستقیم",
+                eta="چند لحظه",
+                title=media_info.title,
+                platform=media_info.platform,
+                detail="در حال دریافت کاور با بالاترین کیفیت...",
+            )
+        )
+
+        thumb_url = media_info.thumbnail
+        parsed_ext = Path(urlparse(thumb_url).path).suffix.lower()
+        ext = parsed_ext if parsed_ext in {".jpg", ".jpeg", ".png", ".webp"} else ".jpg"
+        out_file = work_dir / f"cover{ext}"
+
+        curl_bin = shutil.which("curl")
+        proxy = self.settings.effective_ytdlp_proxy
+        downloaded = False
+        if curl_bin:
+            cmd = [curl_bin, "-fsSL", "--connect-timeout", "10", "--max-time", "30"]
+            if proxy:
+                cmd.extend(["--proxy", "socks5h://" + proxy[9:] if proxy.lower().startswith("socks5://") else proxy])
+            cmd.extend(["-o", str(out_file), thumb_url])
+            res = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            downloaded = res.returncode == 0 and out_file.exists() and out_file.stat().st_size > 0
+
+        if not downloaded:
+            req = urllib.request.Request(thumb_url, headers={"User-Agent": "Mozilla/5.0"})
+            handlers = [urllib.request.ProxyHandler({"http": proxy, "https": proxy})] if (proxy and not proxy.lower().startswith("socks")) else []
+            opener = urllib.request.build_opener(*handlers)
+            with opener.open(req, timeout=20) as resp:
+                out_file.write_bytes(resp.read())
+
+        if ext == ".webp":
+            ffmpeg_bin = shutil.which("ffmpeg")
+            if ffmpeg_bin:
+                jpg_file = work_dir / "cover.jpg"
+                conv = subprocess.run(
+                    [ffmpeg_bin, "-y", "-nostdin", "-loglevel", "error", "-i", str(out_file), "-q:v", "2", str(jpg_file)],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                if conv.returncode == 0 and jpg_file.exists() and jpg_file.stat().st_size > 0:
+                    out_file.unlink(missing_ok=True)
+                    out_file = jpg_file
+
+        return DownloadResult(
+            file_path=out_file,
+            title=media_info.title,
+            uploader=media_info.uploader,
+            platform=media_info.platform,
+            duration=media_info.duration,
+            width=None,
+            height=None,
+            is_audio=False,
+            file_size_bytes=out_file.stat().st_size,
+            work_dir=work_dir,
+            elapsed_seconds=max(0.1, time.monotonic() - started_at),
+        )
+
     def _aria2_fetch_stream(
         self,
         aria2_bin: str,
@@ -622,14 +1025,17 @@ class StardownExtractor:
         platform: str,
         min_interval: float,
         emit_fn: Callable[[ProgressUpdate], None],
+        raw_hook: Callable[[float, float, float | None, int | None], None] | None = None,
     ) -> Path:
         cmd = [
             aria2_bin,
             "--continue=true",
-            "--max-connection-per-server=8",
-            "--split=8",
-            "--min-split-size=2M",
+            "--max-connection-per-server=16",
+            "--split=16",
+            "--min-split-size=1M",
             "--stream-piece-selector=geom",
+            "--optimize-concurrent-downloads=true",
+            "--http-accept-gzip=true",
             "--lowest-speed-limit=25K",
             "--max-tries=5",
             "--retry-wait=1",
@@ -685,11 +1091,14 @@ class StardownExtractor:
                     parsed = parse_aria2_progress(line)
                     if not parsed:
                         continue
+                    dl_b, tot_b, local_pct, spd_bps, eta_sec = parsed
+                    if raw_hook is not None:
+                        raw_hook(dl_b, tot_b, spd_bps, eta_sec)
+                        continue
                     now = time.monotonic()
                     if last_emit != 0.0 and (now - last_emit) < min_interval:
                         continue
                     last_emit = now
-                    dl_b, tot_b, local_pct, spd_bps, eta_sec = parsed
                     overall_pct = min(98.0, max(1.0, pct_start + (local_pct / 100.0) * pct_span))
                     dl_txt = format_bytes_human(dl_b)
                     tot_txt = format_bytes_human(tot_b)
@@ -703,7 +1112,7 @@ class StardownExtractor:
                             downloaded_text=dl_txt,
                             title=title,
                             platform=platform,
-                            detail=f"دریافت‌شده: {dl_txt} از {tot_txt} (اتصال پرسرعت چندکاناله)",
+                            detail=f"دریافت‌شده: {dl_txt} از {tot_txt} (اتصال پرسرعت ۱۶ کاناله)",
                         )
                     )
             rc = proc.wait(timeout=20)
@@ -719,7 +1128,8 @@ class StardownExtractor:
 
     def _try_turbo_aria2_download(
         self,
-        url: str,
+        norm_url: str,
+        preset: str,
         fmt_selector: str,
         is_audio: bool,
         work_dir: Path,
@@ -732,25 +1142,38 @@ class StardownExtractor:
         if not aria2_bin:
             return None
 
-        opts = {
-            **self._base_options(),
-            "format": fmt_selector,
-            "skip_download": True,
-            "socket_timeout": 15,
-        }
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=False)
-        if not info:
-            return None
-        if info.get("_type") == "playlist" and info.get("entries"):
-            info = info["entries"][0]
-
+        # Fast-path: Zero-reprobe stream selection from probe cache (<1ms startup!)
+        used_cache = False
+        info = self._get_cached_info(norm_url)
         streams: list[dict[str, Any]] = []
-        if info.get("requested_formats"):
-            streams = list(info["requested_formats"])
-        elif info.get("url"):
-            streams = [info]
-        if not streams or len(streams) > 2:
+        if info is not None:
+            picked = self._select_cached_streams(info, preset, has_ffmpeg=bool(ffmpeg_bin))
+            if picked:
+                streams = picked
+                used_cache = True
+
+        if not streams:
+            opts = {
+                **self._base_options(),
+                "format": fmt_selector,
+                "skip_download": True,
+                "socket_timeout": 15,
+            }
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(norm_url, download=False)
+            if not info:
+                return None
+            if info.get("_type") == "playlist" and info.get("entries"):
+                info = info["entries"][0]
+            if isinstance(info, dict) and info.get("formats"):
+                self._put_cached_info(norm_url, info)
+
+            if info.get("requested_formats"):
+                streams = list(info["requested_formats"])
+            elif info.get("url"):
+                streams = [info]
+
+        if not info or not streams or len(streams) > 2:
             return None
         if len(streams) == 2 and not ffmpeg_bin:
             return None
@@ -760,11 +1183,7 @@ class StardownExtractor:
         max_bytes = self.settings.max_file_size_mb * 1024 * 1024
         est_total = 0
         for st in streams:
-            proto = str(st.get("protocol") or "").lower()
-            st_url = str(st.get("url") or "")
-            if proto not in {"http", "https"} or not st_url.startswith(("http://", "https://")):
-                return None
-            if ".m3u8" in st_url.lower() or ".mpd" in st_url.lower():
+            if not _is_direct_http_fmt(st):
                 return None
             st_size = int(st.get("filesize") or st.get("filesize_approx") or 0)
             est_total += st_size
@@ -783,30 +1202,103 @@ class StardownExtractor:
                 size_text=format_bytes_human(est_total) if est_total > 0 else "—",
                 title=title,
                 platform=platform,
-                detail="اتصال پرسرعت چندکاناله برقرار شد...",
+                detail="اتصال پرسرعت ۱۶ کاناله برقرار شد...",
             )
         )
 
-        downloaded_paths: list[Path] = []
-        spans = [(6.0, 92.0)] if len(streams) == 1 else [(6.0, 78.0), (84.0, 14.0)]
-        for idx, st in enumerate(streams):
-            ext = re.sub(r"[^a-zA-Z0-9]", "", str(st.get("ext") or "mp4")) or "mp4"
-            headers = st.get("http_headers") or info.get("http_headers")
-            p_start, p_span = spans[idx]
-            path = self._aria2_fetch_stream(
-                aria2_bin,
-                str(st["url"]),
-                headers,
-                work_dir,
-                f"stream_{idx}.{ext}",
-                pct_start=p_start,
-                pct_span=p_span,
-                title=title,
-                platform=platform,
-                min_interval=min_interval,
-                emit_fn=emit_fn,
-            )
-            downloaded_paths.append(path)
+        try:
+            if len(streams) == 2:
+                # Parallel Dual-Stream DASH Download: fetch video & audio simultaneously!
+                agg_lock = threading.Lock()
+                dl_parts = [0.0, 0.0]
+                tot_parts = [
+                    float(streams[0].get("filesize") or streams[0].get("filesize_approx") or 0.0),
+                    float(streams[1].get("filesize") or streams[1].get("filesize_approx") or 0.0),
+                ]
+                spd_parts = [0.0, 0.0]
+                last_agg_emit = 0.0
+
+                def _make_hook(slot: int) -> Callable[[float, float, float | None, int | None], None]:
+                    def _hook(dl_b: float, tot_b: float, spd_bps: float | None, _eta: int | None) -> None:
+                        nonlocal last_agg_emit
+                        with agg_lock:
+                            dl_parts[slot] = dl_b
+                            if tot_b > 0:
+                                tot_parts[slot] = tot_b
+                            spd_parts[slot] = float(spd_bps or 0.0)
+                            now = time.monotonic()
+                            if last_agg_emit != 0.0 and (now - last_agg_emit) < min_interval:
+                                return
+                            last_agg_emit = now
+                            sum_dl = dl_parts[0] + dl_parts[1]
+                            sum_tot = tot_parts[0] + tot_parts[1]
+                            sum_spd = spd_parts[0] + spd_parts[1]
+                        pct = min(98.0, max(6.0, 6.0 + (sum_dl / sum_tot) * 92.0)) if sum_tot > 0 else 50.0
+                        eta_s = int((sum_tot - sum_dl) / sum_spd) if (sum_spd > 0 and sum_tot > sum_dl) else None
+                        dl_txt = format_bytes_human(sum_dl)
+                        tot_txt = format_bytes_human(sum_tot) if sum_tot > 0 else "—"
+                        emit_fn(
+                            ProgressUpdate(
+                                stage="downloading",
+                                pct=pct,
+                                speed=format_speed_persian(sum_spd),
+                                eta=format_eta_persian(eta_s),
+                                size_text=tot_txt,
+                                downloaded_text=dl_txt,
+                                title=title,
+                                platform=platform,
+                                detail=f"دریافت همزمان صدا و تصویر: {dl_txt} از {tot_txt}",
+                            )
+                        )
+
+                    return _hook
+
+                def _fetch_idx(idx: int) -> Path:
+                    st = streams[idx]
+                    ext = re.sub(r"[^a-zA-Z0-9]", "", str(st.get("ext") or "mp4")) or "mp4"
+                    headers = st.get("http_headers") or info.get("http_headers")
+                    return self._aria2_fetch_stream(
+                        aria2_bin,
+                        str(st["url"]),
+                        headers,
+                        work_dir,
+                        f"stream_{idx}.{ext}",
+                        pct_start=6.0,
+                        pct_span=92.0,
+                        title=title,
+                        platform=platform,
+                        min_interval=min_interval,
+                        emit_fn=emit_fn,
+                        raw_hook=_make_hook(idx),
+                    )
+
+                with ThreadPoolExecutor(max_workers=2, thread_name_prefix="sd-aria2") as pair_pool:
+                    f0 = pair_pool.submit(_fetch_idx, 0)
+                    f1 = pair_pool.submit(_fetch_idx, 1)
+                    downloaded_paths = [f0.result(), f1.result()]
+            else:
+                st = streams[0]
+                ext = re.sub(r"[^a-zA-Z0-9]", "", str(st.get("ext") or "mp4")) or "mp4"
+                headers = st.get("http_headers") or info.get("http_headers")
+                downloaded_paths = [
+                    self._aria2_fetch_stream(
+                        aria2_bin,
+                        str(st["url"]),
+                        headers,
+                        work_dir,
+                        f"stream_0.{ext}",
+                        pct_start=6.0,
+                        pct_span=92.0,
+                        title=title,
+                        platform=platform,
+                        min_interval=min_interval,
+                        emit_fn=emit_fn,
+                    )
+                ]
+        except Exception:
+            if used_cache:
+                self.invalidate_cache(norm_url)
+            raise
 
         total_disk = sum(p.stat().st_size for p in downloaded_paths)
         needs_ffmpeg = is_audio or len(downloaded_paths) == 2
@@ -827,32 +1319,70 @@ class StardownExtractor:
         if is_audio:
             audio_fmt = self.settings.audio_format
             out_file = work_dir / f"output.{audio_fmt}"
-            codec_args = (
-                ["-c:a", "libmp3lame", "-b:a", "320k"]
-                if audio_fmt == "mp3"
-                else (["-c:a", "libopus", "-b:a", "192k"] if audio_fmt == "opus" else ["-c:a", "aac", "-b:a", "192k"])
+            src_ext = downloaded_paths[0].suffix.lower().lstrip(".")
+            src_acodec = str(streams[0].get("acodec") or "").lower()
+            meta_args = ["-metadata", f"title={title}"]
+            if uploader and uploader != "نامشخص":
+                meta_args.extend(["-metadata", f"artist={uploader}"])
+
+            # Zero-transcode fast stream copy when container/codec already matches target!
+            can_copy = (audio_fmt == "m4a" and (src_ext == "m4a" or "mp4a" in src_acodec)) or (
+                audio_fmt == "opus" and (src_ext == "opus" or "opus" in src_acodec)
             )
-            subprocess.run(
-                [
-                    ffmpeg_bin,
-                    "-y",
-                    "-nostdin",
-                    "-loglevel",
-                    "error",
-                    "-threads",
-                    "0",
-                    "-i",
-                    str(downloaded_paths[0]),
-                    "-vn",
-                    *codec_args,
-                    str(out_file),
-                ],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                check=True,
-                timeout=180,
-            )
+            copied_ok = False
+            if can_copy:
+                copy_run = subprocess.run(
+                    [
+                        ffmpeg_bin,
+                        "-y",
+                        "-nostdin",
+                        "-loglevel",
+                        "error",
+                        "-threads",
+                        "0",
+                        "-i",
+                        str(downloaded_paths[0]),
+                        "-vn",
+                        "-c:a",
+                        "copy",
+                        *meta_args,
+                        str(out_file),
+                    ],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    timeout=60,
+                )
+                copied_ok = copy_run.returncode == 0 and out_file.exists() and out_file.stat().st_size > 0
+
+            if not copied_ok:
+                codec_args = (
+                    ["-c:a", "libmp3lame", "-b:a", "320k"]
+                    if audio_fmt == "mp3"
+                    else (["-c:a", "libopus", "-b:a", "192k"] if audio_fmt == "opus" else ["-c:a", "aac", "-b:a", "192k"])
+                )
+                subprocess.run(
+                    [
+                        ffmpeg_bin,
+                        "-y",
+                        "-nostdin",
+                        "-loglevel",
+                        "error",
+                        "-threads",
+                        "0",
+                        "-i",
+                        str(downloaded_paths[0]),
+                        "-vn",
+                        *codec_args,
+                        *meta_args,
+                        str(out_file),
+                    ],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    check=True,
+                    timeout=180,
+                )
         elif len(downloaded_paths) == 2:
             out_file = work_dir / "output.mp4"
             # Skip slow second-pass +faststart disk rewrite on large files (>25MB) so merge finishes in <0.5s
@@ -945,6 +1475,7 @@ class StardownExtractor:
         *,
         min_progress_interval: float = 1.2,
     ) -> DownloadResult:
+        norm_url = normalize_media_url(url)
         async with self._semaphore:
             loop = asyncio.get_running_loop()
             started_at = time.monotonic()
@@ -1003,10 +1534,14 @@ class StardownExtractor:
                     )
 
             def _run() -> DownloadResult:
+                if preset == "thumb":
+                    return self._download_thumbnail_only(norm_url, work_dir, started_at, _emit)
+
                 # Try multi-connection aria2c turbo engine first for direct HTTP/HTTPS streams
                 try:
                     turbo_res = self._try_turbo_aria2_download(
-                        url,
+                        norm_url,
+                        preset,
                         fmt_selector,
                         is_audio,
                         work_dir,
@@ -1041,7 +1576,7 @@ class StardownExtractor:
                     "max_filesize": self.settings.max_file_size_mb * 1024 * 1024,
                 }
                 with yt_dlp.YoutubeDL(opts) as ydl:
-                    info = ydl.extract_info(url, download=True)
+                    info = ydl.extract_info(norm_url, download=True)
                     if not info:
                         raise RuntimeError("دانلود فایل ناموفق بود.")
                     if info.get("_type") == "playlist" and info.get("entries"):
@@ -1056,14 +1591,17 @@ class StardownExtractor:
                     raise FileNotFoundError("فایل خروجی پس از دانلود یافت نشد.")
 
                 out_file = candidates[0]
+                req_fmts = info.get("requested_formats") or []
+                vid_w = info.get("width") or (req_fmts[0].get("width") if req_fmts else None)
+                vid_h = info.get("height") or (req_fmts[0].get("height") if req_fmts else None)
                 return DownloadResult(
                     file_path=out_file,
                     title=str(info.get("title") or out_file.stem)[:180],
                     uploader=str(info.get("uploader") or info.get("channel") or "نامشخص")[:60],
                     platform=localize_platform(info.get("extractor_key")),
                     duration=int(info.get("duration") or 0),
-                    width=info.get("width"),
-                    height=info.get("height"),
+                    width=vid_w,
+                    height=vid_h,
                     is_audio=is_audio,
                     file_size_bytes=out_file.stat().st_size,
                     work_dir=work_dir,
@@ -1071,7 +1609,7 @@ class StardownExtractor:
                 )
 
             try:
-                return await asyncio.wait_for(loop.run_in_executor(None, _run), timeout=480)
+                return await asyncio.wait_for(loop.run_in_executor(self._download_pool, _run), timeout=480)
             except BaseException:
                 self.cleanup(work_dir)
                 raise

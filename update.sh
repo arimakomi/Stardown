@@ -159,6 +159,7 @@ create_pre_update_backup() {
   local items=()
   [[ -f "${INSTALL_DIR}/.env" ]] && items+=(".env")
   [[ -f "${INSTALL_DIR}/data/cookies.txt" ]] && items+=("data/cookies.txt")
+  [[ -f "${INSTALL_DIR}/data/state.json" ]] && items+=("data/state.json")
 
   if [[ ${#items[@]} -eq 0 ]]; then
     warn "No .env or cookies.txt found to back up."

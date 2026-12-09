@@ -1018,6 +1018,7 @@ cmd_backup() {
   local items=()
   [[ -f "${ENV_FILE}" ]] && items+=(".env")
   [[ -f "${COOKIES_FILE}" ]] && items+=("data/cookies.txt")
+  [[ -f "${INSTALL_DIR}/data/state.json" ]] && items+=("data/state.json")
 
   if [[ "${#items[@]}" -eq 0 ]]; then
     warn "No configuration files found to back up."

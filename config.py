@@ -44,6 +44,7 @@ class Settings:
     proxy_url: str = ""
     ytdlp_proxy_url: str = ""
     cookies_file: Path = Path("data/cookies.txt")
+    state_file: Path = Path("data/state.json")
     download_dir: Path = Path("downloads")
 
     @property
@@ -65,6 +66,9 @@ class Settings:
         cookies_file = Path(os.getenv("COOKIES_FILE", "data/cookies.txt")).resolve()
         cookies_file.parent.mkdir(parents=True, exist_ok=True)
 
+        state_file = Path(os.getenv("STATE_FILE", str(cookies_file.parent / "state.json"))).resolve()
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+
         return cls(
             bot_name=os.getenv("BOT_NAME", "stardown").strip() or "stardown",
             bot_token=token,
@@ -82,5 +86,6 @@ class Settings:
             proxy_url=os.getenv("PROXY_URL", "").strip(),
             ytdlp_proxy_url=os.getenv("YTDLP_PROXY_URL", "").strip(),
             cookies_file=cookies_file,
+            state_file=state_file,
             download_dir=download_dir,
         )

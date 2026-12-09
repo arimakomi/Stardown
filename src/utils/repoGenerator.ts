@@ -1375,6 +1375,7 @@ cmd_backup() {
   local items=()
   [[ -f "\${ENV_FILE}" ]] && items+=(".env")
   [[ -f "\${COOKIES_FILE}" ]] && items+=("data/cookies.txt")
+  [[ -f "\${INSTALL_DIR}/data/state.json" ]] && items+=("data/state.json")
 
   if [[ "\${#items[@]}" -eq 0 ]]; then
     warn "No configuration files found to back up."
@@ -1815,6 +1816,7 @@ create_pre_update_backup() {
   local items=()
   [[ -f "\${INSTALL_DIR}/.env" ]] && items+=(".env")
   [[ -f "\${INSTALL_DIR}/data/cookies.txt" ]] && items+=("data/cookies.txt")
+  [[ -f "\${INSTALL_DIR}/data/state.json" ]] && items+=("data/state.json")
 
   if [[ \${#items[@]} -eq 0 ]]; then
     warn "No .env or cookies.txt found to back up."
@@ -2134,6 +2136,7 @@ function generateRequirementsTxt(): string {
   return `# Stardown Python Dependencies
 python-telegram-bot>=21.6,<23.0
 python-dotenv>=1.0.1
+uvloop>=0.19.0; sys_platform != 'win32'
 yt-dlp @ git+https://github.com/yt-dlp/yt-dlp.git
 `;
 }
@@ -2189,7 +2192,8 @@ function generateDockerfile(): string {
   return `FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \\
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \\
+    PIP_NO_CACHE_DIR=1
 
 RUN apt-get update && apt-get install -y --no-install-recommends \\
     ffmpeg \\
@@ -2202,11 +2206,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \\
 WORKDIR /app
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir --upgrade pip \\
- && pip install --no-cache-dir -r requirements.txt
+RUN pip install --upgrade pip \\
+ && pip install -r requirements.txt
 
 COPY config.py downloader.py widgets.py bot.py ./
 RUN mkdir -p /app/downloads /app/data
+
+HEALTHCHECK --interval=45s --timeout=8s --start-period=20s --retries=3 \\
+  CMD python -c "import os, pathlib; assert pathlib.Path('/proc/1/cmdline').exists() and os.getenv('BOT_TOKEN')" || exit 1
 
 CMD ["python", "bot.py"]
 `;
@@ -2295,7 +2302,7 @@ function generateReadme(config: StardownConfig): string {
 | **پشتیبانی از ۱۰۰۰+ سایت** | دانلود از یوتیوب (4K/Shorts)، اینستاگرام (ریلز/پست/استوری)، تیک‌تاک (بدون واترمارک)، ایکس/توییتر، آپارات، ساندکلود، ردیت، پینترست، ویمیو، فیسبوک، توییچ و لینک‌های مستقیم/HLS |
 | **دانلود خودکار و سریع در گروه** | با عضویت بات در گروه‌ها و سوپرگروه‌ها، هر لینک رسانه به‌صورت خودکار با **بهترین کیفیت** در یک مرحله (تک‌پاس) دانلود و ریپلای می‌شود؛ پیام وضعیت پس از ارسال پاک شده و پیام‌های معمولی نادیده گرفته می‌شوند |
 | **رابط کاربری Widget تلگرام** | پشتیبانی از **Telegram Bot API Native Widgets** (\`sendWidget\` / \`editMessageWidgetData\`) برای نمایش کارت خوش‌آمدگویی، پیش‌نمایش رسانه، آمار و نوار پیشرفت ۴ مرحله‌ای زنده، همراه با Fallback خودکار HTML برای گروه‌ها و کلاینت‌های قدیمی |
-| **سرعت بالا و همزمانی واقعی** | پردازش همزمان آپدیت‌ها (\`concurrent_updates\`)، دانلود ۸ تکه‌ای همزمان (\`concurrent_fragment_downloads=8\`)، بافر ۱۰ مگابایتی و انتخاب هوشمند فرمت MP4/M4A بدون کدگذاری مجدد |
+| **سرعت بالا و همزمانی واقعی** | کش هوشمند استخراج لینک (شروع دانلود در کمتر از ۲۰ میلی‌ثانیه بدون استخراج مجدد)، دانلود موازی ۱۶ کاناله صدا و تصویر با \`aria2c\`، شتاب‌دهنده \`uvloop\` در لینوکس و آپلود استریم مستقیم با \`libcurl\` |
 | **حالت استاندارد و ۲ گیگابایتی** | پشتیبانی از API استاندارد تلگرام (تا ۵۰ مگابایت) و حالت \`Local Bot API\` (تا ۲ گیگابایت) با Fallback خودکار در صورت خاموش بودن پورت ۸۰۸۱ |
 | **نصاب تک‌دستوره و آپدیتر سریع** | نصب خودکار تمام پیش‌نیازها و سرویس \`systemd\`، به‌علاوه لینک آپدیت سریع \`update.sh\` با بکاپ خودکار و مهاجرت تنظیمات |
 | **ابزار خط فرمان \`stardown\`** | منوی تعاملی، عیب‌یابی ۹ موردی (\`doctor\`)، پروکسی اختصاصی \`yt-dlp\` و تلگرام، مدیریت حالت گروه (\`group\`)، کوکی، پشتیبان‌گیری و بروزرسانی تک‌دستوره |
@@ -2406,11 +2413,13 @@ ${wgetUpdateCmd}
 | دستور | دسترسی | توضیح |
 | :--- | :--- | :--- |
 | \`/start\` | همه کاربران | کارت خوش‌آمدگویی تعاملی (Widget) و نمایش سقف حجم فایل و قابلیت گروه |
+| \`/dl <url>\` | همه کاربران | دانلود مستقیم لینک یا ریپلای روی پیام حاوی لینک در چت خصوصی و گروه (تا ۴ لینک همزمان) |
 | \`/help\` | همه کاربران | راهنمای ارسال لینک در پیوی و دانلود خودکار در گروه |
-| \`/stats\` | فقط ادمین | نمایش کارت آمار دانلودها، حالت API، همزمانی، وضعیت گروه و پروکسی‌ها |
-| \`/group [on\\|off]\` | فقط ادمین | روشن یا خاموش کردن دانلود خودکار بهترین کیفیت در گروه‌ها |
+| \`/stats\` | فقط ادمین | نمایش کارت آمار دانلودها، حالت API، همزمانی، وضعیت گروه، سیاست دسترسی و پروکسی‌ها |
+| \`/group [on\\|off]\` | فقط ادمین | روشن یا خاموش کردن دانلود خودکار بهترین کیفیت در گروه‌ها (با ذخیره دائمی) |
 | \`/update_core\` | فقط ادمین | بروزرسانی فوری هسته دانلودر بدون نیاز به SSH |
-| \`/allow <user_id>\` | فقط ادمین | افزودن کاربر جدید به لیست مجاز (در حالت \`whitelist\`) |
+| \`/allow <user_id>\` | فقط ادمین | افزودن دائمی کاربر جدید به لیست مجاز (در حالت \`whitelist\`) |
+| \`/revoke <user_id>\` | فقط ادمین | لغو مجوز و حذف کاربر از لیست مجاز |
 
 ---
 
@@ -2506,6 +2515,7 @@ __pycache__/
 *.pyc
 downloads/
 data/cookies.txt
+data/state.json
 *.part
 .DS_Store
 `;

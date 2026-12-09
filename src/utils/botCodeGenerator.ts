@@ -48,6 +48,7 @@ class Settings:
     proxy_url: str = ""
     ytdlp_proxy_url: str = ""
     cookies_file: Path = Path("data/cookies.txt")
+    state_file: Path = Path("data/state.json")
     download_dir: Path = Path("downloads")
 
     @property
@@ -69,6 +70,9 @@ class Settings:
         cookies_file = Path(os.getenv("COOKIES_FILE", "data/cookies.txt")).resolve()
         cookies_file.parent.mkdir(parents=True, exist_ok=True)
 
+        state_file = Path(os.getenv("STATE_FILE", str(cookies_file.parent / "state.json"))).resolve()
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+
         return cls(
             bot_name=os.getenv("BOT_NAME", "stardown").strip() or "stardown",
             bot_token=token,
@@ -86,6 +90,7 @@ class Settings:
             proxy_url=os.getenv("PROXY_URL", "").strip(),
             ytdlp_proxy_url=os.getenv("YTDLP_PROXY_URL", "").strip(),
             cookies_file=cookies_file,
+            state_file=state_file,
             download_dir=download_dir,
         )
 `;
@@ -101,12 +106,15 @@ import logging
 import re
 import shutil
 import subprocess
+import threading
 import time
+import urllib.request
 import uuid
-from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Coroutine
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 import yt_dlp
 
@@ -124,6 +132,8 @@ _PLATFORM_FA_MAP: dict[str, str] = {
     "twitter": "ایکس (توییتر)",
     "x": "ایکس (توییتر)",
     "aparat": "آپارات",
+    "namasha": "نماشا",
+    "telewebion": "تلوبیون",
     "soundcloud": "ساندکلود",
     "reddit": "ردیت",
     "pinterest": "پینترست",
@@ -136,7 +146,15 @@ _PLATFORM_FA_MAP: dict[str, str] = {
     "spotify": "اسپاتیفای",
     "bilibili": "بیلی‌بیلی",
     "threads": "تردز",
+    "bluesky": "بلواسکای",
     "snapchat": "اسنپ‌چت",
+    "bandcamp": "بندکمپ",
+    "mixcloud": "میکس‌کلود",
+    "kick": "کیک",
+    "rumble": "رامبل",
+    "streamable": "استریمبل",
+    "imgur": "ایمگور",
+    "coub": "کوب",
     "generic": "لینک مستقیم",
 }
 
@@ -146,6 +164,8 @@ _PLATFORM_EMOJI_MAP: dict[str, str] = {
     "تیک‌تاک": "🎵",
     "ایکس (توییتر)": "𝕏",
     "آپارات": "🎬",
+    "نماشا": "🎞",
+    "تلوبیون": "📺",
     "ساندکلود": "☁️",
     "ردیت": "🟠",
     "پینترست": "📌",
@@ -155,8 +175,47 @@ _PLATFORM_EMOJI_MAP: dict[str, str] = {
     "تلگرام": "✈️",
     "اسپاتیفای": "🎧",
     "تردز": "🧵",
+    "بلواسکای": "🦋",
+    "بندکمپ": "🎶",
+    "میکس‌کلود": "🎛",
     "لینک مستقیم": "🔗",
 }
+
+_PROXY_HOST_REWRITES: dict[str, str] = {
+    "fxtwitter.com": "x.com",
+    "vxtwitter.com": "x.com",
+    "fixupx.com": "x.com",
+    "fixvx.com": "x.com",
+    "twittpr.com": "x.com",
+    "girlcockx.com": "x.com",
+    "ddinstagram.com": "www.instagram.com",
+    "kkinstagram.com": "www.instagram.com",
+    "eeinstagram.com": "www.instagram.com",
+    "instagramez.com": "www.instagram.com",
+    "vxtiktok.com": "www.tiktok.com",
+    "tnktok.com": "www.tiktok.com",
+    "tfxktok.com": "www.tiktok.com",
+    "rxddit.com": "www.reddit.com",
+    "vxreddit.com": "www.reddit.com",
+}
+
+_STRIP_TRACKING_PARAMS: frozenset[str] = frozenset(
+    {
+        "igsh",
+        "igshid",
+        "utm_source",
+        "utm_medium",
+        "utm_campaign",
+        "utm_term",
+        "utm_content",
+        "si",
+        "fbclid",
+        "gclid",
+        "_r",
+        "_t",
+        "checksum",
+    }
+)
 
 _KNOWN_MEDIA_HOSTS: tuple[str, ...] = (
     "youtube.com",
@@ -164,20 +223,34 @@ _KNOWN_MEDIA_HOSTS: tuple[str, ...] = (
     "music.youtube.com",
     "instagram.com",
     "instagr.am",
+    "ddinstagram.com",
+    "kkinstagram.com",
+    "eeinstagram.com",
+    "instagramez.com",
     "tiktok.com",
     "vm.tiktok.com",
     "vt.tiktok.com",
+    "vxtiktok.com",
+    "tnktok.com",
+    "tfxktok.com",
     "twitter.com",
     "x.com",
     "t.co",
     "vxtwitter.com",
     "fxtwitter.com",
+    "fixupx.com",
+    "fixvx.com",
+    "twittpr.com",
     "aparat.com",
+    "namasha.com",
+    "telewebion.com",
     "soundcloud.com",
     "on.soundcloud.com",
     "reddit.com",
     "redd.it",
     "v.redd.it",
+    "rxddit.com",
+    "vxreddit.com",
     "pinterest.com",
     "pin.it",
     "facebook.com",
@@ -194,12 +267,17 @@ _KNOWN_MEDIA_HOSTS: tuple[str, ...] = (
     "vkvideo.ru",
     "threads.net",
     "threads.com",
+    "bsky.app",
     "snapchat.com",
     "likee.video",
     "kwai.com",
     "rumble.com",
     "kick.com",
     "streamable.com",
+    "bandcamp.com",
+    "mixcloud.com",
+    "imgur.com",
+    "coub.com",
     "ok.ru",
 )
 
@@ -215,6 +293,7 @@ _DIRECT_MEDIA_EXTS: tuple[str, ...] = (
     ".opus",
     ".flac",
     ".wav",
+    ".aac",
     ".m3u8",
 )
 
@@ -240,6 +319,35 @@ def to_persian_digits(value: str | int | float) -> str:
     return str(value).translate(_PERSIAN_DIGITS)
 
 
+def normalize_media_url(url: str) -> str:
+    """Rewrite Telegram embed/fixup proxy domains (fxtwitter, ddinstagram, etc.) & strip pure tracking params."""
+    raw = (url or "").strip()
+    if not raw:
+        return raw
+    try:
+        parsed = urlparse(raw)
+        host = (parsed.hostname or "").lower()
+        if not host:
+            return raw
+        bare_host = host[4:] if host.startswith("www.") else host
+        target_host = _PROXY_HOST_REWRITES.get(bare_host) or _PROXY_HOST_REWRITES.get(host)
+        netloc = parsed.netloc
+        if target_host:
+            netloc = f"{target_host}:{parsed.port}" if parsed.port else target_host
+            host = target_host.lower()
+
+        query = parsed.query
+        is_social = any(host == h or host.endswith(f".{h}") for h in _KNOWN_MEDIA_HOSTS)
+        if query and is_social:
+            pairs = [(k, v) for k, v in parse_qsl(query, keep_blank_values=True) if k.lower() not in _STRIP_TRACKING_PARAMS]
+            query = urlencode(pairs, doseq=True)
+
+        scheme = parsed.scheme or "https"
+        return urlunparse((scheme, netloc, parsed.path, parsed.params, query, ""))
+    except Exception:
+        return raw
+
+
 def localize_platform(raw_extractor: str | None) -> str:
     if not raw_extractor:
         return "رسانه آنلاین"
@@ -259,7 +367,7 @@ def platform_emoji(fa_platform: str) -> str:
 def is_likely_media_url(url: str) -> bool:
     """Fast heuristic so groups show instant progress for media links without spamming normal web URLs."""
     try:
-        parsed = urlparse(url)
+        parsed = urlparse(normalize_media_url(url))
         host = (parsed.hostname or "").lower()
         path = (parsed.path or "").lower()
     except Exception:
@@ -337,6 +445,8 @@ class MediaInfo:
     upload_date: str = ""
     max_height: int = 0
     est_size_bytes: int = 0
+    quality_sizes: dict[str, int] = field(default_factory=dict)
+    is_audio_only: bool = False
 
 
 @dataclass(slots=True)
@@ -578,10 +688,84 @@ def is_unsupported_media_error(exc: Exception) -> bool:
     )
 
 
+def _estimate_fmt_bytes(fmt: dict[str, Any], duration: int) -> int:
+    sz = int(fmt.get("filesize") or fmt.get("filesize_approx") or 0)
+    if sz > 0:
+        return sz
+    bitrate_kbps = float(fmt.get("tbr") or fmt.get("vbr") or fmt.get("abr") or 0.0)
+    if bitrate_kbps > 0 and duration > 0:
+        return int(bitrate_kbps * 125.0 * duration)
+    return 0
+
+
+def _is_direct_http_fmt(fmt: dict[str, Any]) -> bool:
+    proto = str(fmt.get("protocol") or "").lower()
+    st_url = str(fmt.get("url") or "")
+    if proto not in {"http", "https"} or not st_url.startswith(("http://", "https://")):
+        return False
+    low_url = st_url.lower()
+    return ".m3u8" not in low_url and ".mpd" not in low_url
+
+
 class StardownExtractor:
+    _CACHE_TTL: float = 600.0
+    _CACHE_MAX_ITEMS: int = 256
+
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self._semaphore = asyncio.Semaphore(settings.max_concurrent_downloads)
+        self._probe_pool = ThreadPoolExecutor(
+            max_workers=max(4, settings.max_concurrent_downloads * 2),
+            thread_name_prefix="sd-probe",
+        )
+        self._download_pool = ThreadPoolExecutor(
+            max_workers=max(4, settings.max_concurrent_downloads + 2),
+            thread_name_prefix="sd-dl",
+        )
+        self._info_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._cache_lock = threading.Lock()
+
+    def _get_cached_info(self, norm_url: str) -> dict[str, Any] | None:
+        now = time.monotonic()
+        with self._cache_lock:
+            cached = self._info_cache.get(norm_url)
+            if cached is None:
+                return None
+            ts, entry = cached
+            if (now - ts) > self._CACHE_TTL:
+                self._info_cache.pop(norm_url, None)
+                return None
+            return entry
+
+    def _put_cached_info(self, norm_url: str, entry: dict[str, Any]) -> None:
+        now = time.monotonic()
+        with self._cache_lock:
+            if len(self._info_cache) >= self._CACHE_MAX_ITEMS:
+                expired = [k for k, (ts, _) in self._info_cache.items() if (now - ts) > self._CACHE_TTL]
+                for k in expired:
+                    self._info_cache.pop(k, None)
+                if len(self._info_cache) >= self._CACHE_MAX_ITEMS:
+                    oldest_key = min(self._info_cache, key=lambda k: self._info_cache[k][0])
+                    self._info_cache.pop(oldest_key, None)
+            self._info_cache[norm_url] = (now, entry)
+
+    def invalidate_cache(self, url: str) -> None:
+        norm = normalize_media_url(url)
+        with self._cache_lock:
+            self._info_cache.pop(norm, None)
+            self._info_cache.pop(url, None)
+
+    def purge_expired_cache(self) -> int:
+        now = time.monotonic()
+        with self._cache_lock:
+            expired = [k for k, (ts, _) in self._info_cache.items() if (now - ts) > self._CACHE_TTL]
+            for k in expired:
+                self._info_cache.pop(k, None)
+            return len(expired)
+
+    def shutdown(self) -> None:
+        self._probe_pool.shutdown(wait=False, cancel_futures=True)
+        self._download_pool.shutdown(wait=False, cancel_futures=True)
 
     def _base_options(self) -> dict[str, Any]:
         opts: dict[str, Any] = {
@@ -609,7 +793,88 @@ class StardownExtractor:
             opts["cookiefile"] = str(self.settings.cookies_file)
         return opts
 
+    def _build_media_info(self, url: str, entry: dict[str, Any], *, is_playlist: bool = False) -> MediaInfo:
+        formats = entry.get("formats") or []
+        duration = int(entry.get("duration") or 0)
+        max_height = int(entry.get("height") or 0)
+        est_size = _estimate_fmt_bytes(entry, duration)
+        has_video = max_height > 0 or str(entry.get("vcodec") or "none") != "none"
+
+        best_audio_sz = 0
+        best_vid_by_cap: dict[int, int] = {480: 0, 720: 0, 1080: 0, 99999: 0}
+        best_prog_by_cap: dict[int, int] = {480: 0, 720: 0, 1080: 0, 99999: 0}
+
+        for fmt in formats:
+            vcodec = str(fmt.get("vcodec") or "none")
+            acodec = str(fmt.get("acodec") or "none")
+            h = int(fmt.get("height") or 0)
+            sz = _estimate_fmt_bytes(fmt, duration)
+            if h > max_height:
+                max_height = h
+            if vcodec != "none" or h > 0:
+                has_video = True
+            if sz > est_size and (h <= 1080 or h == 0):
+                est_size = sz
+
+            if vcodec == "none" and acodec != "none":
+                if sz > best_audio_sz:
+                    best_audio_sz = sz
+            elif vcodec != "none" and acodec == "none" and h > 0:
+                for cap in (480, 720, 1080, 99999):
+                    if h <= cap and sz > best_vid_by_cap[cap]:
+                        best_vid_by_cap[cap] = sz
+            elif vcodec != "none" and acodec != "none":
+                for cap in (480, 720, 1080, 99999):
+                    if (h == 0 or h <= cap) and sz > best_prog_by_cap[cap]:
+                        best_prog_by_cap[cap] = sz
+
+        quality_sizes: dict[str, int] = {}
+        if best_audio_sz > 0:
+            quality_sizes["audio"] = best_audio_sz
+        elif not has_video and est_size > 0:
+            quality_sizes["audio"] = est_size
+
+        for label, cap in (("480", 480), ("720", 720), ("1080", 1080), ("best", 99999)):
+            dash_sz = (best_vid_by_cap[cap] + best_audio_sz) if best_vid_by_cap[cap] > 0 else 0
+            prog_sz = best_prog_by_cap[cap]
+            chosen = dash_sz or prog_sz
+            if chosen > 0:
+                quality_sizes[label] = chosen
+
+        if est_size <= 0:
+            est_size = quality_sizes.get("1080") or quality_sizes.get("best") or quality_sizes.get("audio") or 0
+
+        best_thumb = entry.get("thumbnail")
+        thumbs = entry.get("thumbnails")
+        if isinstance(thumbs, list) and thumbs:
+            valid_thumbs = [t for t in thumbs if isinstance(t, dict) and str(t.get("url") or "").startswith(("http://", "https://"))]
+            if valid_thumbs:
+                valid_thumbs.sort(key=lambda t: (int(t.get("preference") or 0), int(t.get("width") or 0), int(t.get("height") or 0)))
+                best_thumb = str(valid_thumbs[-1]["url"])
+
+        return MediaInfo(
+            url=url,
+            title=(entry.get("title") or "رسانه بدون عنوان")[:160],
+            uploader=str(entry.get("uploader") or entry.get("channel") or "نامشخص")[:60],
+            platform=localize_platform(entry.get("extractor_key")),
+            duration=duration,
+            thumbnail=best_thumb,
+            is_playlist=is_playlist,
+            view_count=int(entry.get("view_count") or 0),
+            like_count=int(entry.get("like_count") or 0),
+            upload_date=format_upload_date_persian(entry.get("upload_date")),
+            max_height=max_height,
+            est_size_bytes=est_size,
+            quality_sizes=quality_sizes,
+            is_audio_only=(not has_video and max_height == 0),
+        )
+
     async def probe(self, url: str) -> MediaInfo:
+        norm_url = normalize_media_url(url)
+        cached = self._get_cached_info(norm_url)
+        if cached is not None:
+            return self._build_media_info(norm_url, cached, is_playlist=False)
+
         loop = asyncio.get_running_loop()
 
         def _extract() -> dict[str, Any]:
@@ -619,40 +884,98 @@ class StardownExtractor:
                 "socket_timeout": 15,
             }
             with yt_dlp.YoutubeDL(opts) as ydl:
-                return ydl.extract_info(url, download=False)
+                return ydl.extract_info(norm_url, download=False)
 
-        raw = await asyncio.wait_for(loop.run_in_executor(None, _extract), timeout=45)
+        raw = await asyncio.wait_for(loop.run_in_executor(self._probe_pool, _extract), timeout=45)
         if not raw:
             raise ValueError("هیچ رسانه‌ای در این لینک پیدا نشد.")
 
         is_playlist = raw.get("_type") == "playlist"
         entry = raw["entries"][0] if is_playlist and raw.get("entries") else raw
+        if isinstance(entry, dict):
+            self._put_cached_info(norm_url, entry)
+        return self._build_media_info(norm_url, entry, is_playlist=is_playlist)
 
-        formats = entry.get("formats") or []
-        max_height = int(entry.get("height") or 0)
-        est_size = int(entry.get("filesize") or entry.get("filesize_approx") or 0)
-        for fmt in formats:
-            h = int(fmt.get("height") or 0)
-            if h > max_height:
-                max_height = h
-            sz = int(fmt.get("filesize") or fmt.get("filesize_approx") or 0)
-            if sz > est_size and (h <= 1080 or h == 0):
-                est_size = sz
+    def _select_cached_streams(
+        self,
+        entry: dict[str, Any],
+        preset: str,
+        *,
+        has_ffmpeg: bool,
+    ) -> list[dict[str, Any]] | None:
+        """Select optimal direct HTTP/HTTPS stream(s) directly from cached probe info in <1ms (zero network I/O)."""
+        formats = [f for f in (entry.get("formats") or []) if isinstance(f, dict) and _is_direct_http_fmt(f)]
+        if not formats:
+            if _is_direct_http_fmt(entry):
+                return [entry]
+            return None
 
-        return MediaInfo(
-            url=url,
-            title=(entry.get("title") or "رسانه بدون عنوان")[:160],
-            uploader=str(entry.get("uploader") or entry.get("channel") or "نامشخص")[:60],
-            platform=localize_platform(entry.get("extractor_key")),
-            duration=int(entry.get("duration") or 0),
-            thumbnail=entry.get("thumbnail"),
-            is_playlist=is_playlist,
-            view_count=int(entry.get("view_count") or 0),
-            like_count=int(entry.get("like_count") or 0),
-            upload_date=format_upload_date_persian(entry.get("upload_date")),
-            max_height=max_height,
-            est_size_bytes=est_size,
-        )
+        duration = int(entry.get("duration") or 0)
+        max_bytes = self.settings.max_file_size_mb * 1024 * 1024
+
+        audio_only = [f for f in formats if str(f.get("vcodec") or "none") == "none" and str(f.get("acodec") or "none") != "none"]
+        video_only = [f for f in formats if str(f.get("vcodec") or "none") != "none" and str(f.get("acodec") or "none") == "none"]
+        progressive = [f for f in formats if str(f.get("vcodec") or "none") != "none" and str(f.get("acodec") or "none") != "none"]
+
+        def _audio_score(f: dict[str, Any]) -> tuple[int, float, int]:
+            ext = str(f.get("ext") or "").lower()
+            ac = str(f.get("acodec") or "").lower()
+            target = self.settings.audio_format
+            ext_match = 2 if (ext == target or (target == "opus" and "opus" in ac)) else (1 if ext == "m4a" else 0)
+            abr = float(f.get("abr") or f.get("tbr") or 0.0)
+            return (ext_match, abr, _estimate_fmt_bytes(f, duration))
+
+        if preset == "audio":
+            if not has_ffmpeg:
+                return None
+            if audio_only:
+                best_a = max(audio_only, key=_audio_score)
+                return [best_a]
+            if progressive:
+                best_p = max(progressive, key=lambda f: float(f.get("abr") or f.get("tbr") or 0.0))
+                return [best_p]
+            return None
+
+        height_cap = {"1080": 1080, "720": 720, "480": 480}.get(preset, 1080 if self.settings.max_file_size_mb <= 50 else 99999)
+
+        def _video_score(f: dict[str, Any]) -> tuple[int, int, int, float]:
+            h = int(f.get("height") or 0)
+            vc = str(f.get("vcodec") or "").lower()
+            ext = str(f.get("ext") or "").lower()
+            is_h264 = 1 if (vc.startswith("avc1") or "h264" in vc) else 0
+            is_mp4 = 1 if ext == "mp4" else 0
+            tbr = float(f.get("vbr") or f.get("tbr") or 0.0)
+            return (h, is_h264, is_mp4, tbr)
+
+        best_audio = max(audio_only, key=lambda f: (1 if str(f.get("ext") or "").lower() == "m4a" else 0, float(f.get("abr") or f.get("tbr") or 0.0))) if audio_only else None
+        audio_sz = _estimate_fmt_bytes(best_audio, duration) if best_audio else 0
+
+        cand_vo = [
+            f for f in video_only
+            if (int(f.get("height") or 0) <= height_cap or height_cap >= 99999)
+            and (_estimate_fmt_bytes(f, duration) == 0 or (_estimate_fmt_bytes(f, duration) + audio_sz) <= max_bytes)
+        ]
+        cand_prog = [
+            f for f in progressive
+            if (int(f.get("height") or 0) <= height_cap or height_cap >= 99999)
+            and (_estimate_fmt_bytes(f, duration) == 0 or _estimate_fmt_bytes(f, duration) <= max_bytes)
+        ]
+
+        best_vo = max(cand_vo, key=_video_score) if (cand_vo and best_audio and has_ffmpeg) else None
+        best_pr = max(cand_prog, key=_video_score) if cand_prog else None
+
+        if best_vo and best_pr:
+            h_vo = int(best_vo.get("height") or 0)
+            h_pr = int(best_pr.get("height") or 0)
+            # Prefer single progressive MP4 when height is equal (zero FFmpeg merge step!)
+            if h_pr >= h_vo and str(best_pr.get("ext") or "").lower() == "mp4":
+                return [best_pr]
+            return [best_vo, best_audio]  # type: ignore[list-item]
+        if best_vo and best_audio:
+            return [best_vo, best_audio]
+        if best_pr:
+            return [best_pr]
+        return None
 
     def _format_selector(self, preset: str) -> tuple[str, list[dict[str, Any]], bool]:
         if preset == "audio":
@@ -702,6 +1025,91 @@ class StardownExtractor:
             return None
         return aria2
 
+    def _download_thumbnail_only(
+        self,
+        norm_url: str,
+        work_dir: Path,
+        started_at: float,
+        emit_fn: Callable[[ProgressUpdate], None],
+    ) -> DownloadResult:
+        info = self._get_cached_info(norm_url)
+        if info is None:
+            opts = {**self._base_options(), "skip_download": True, "socket_timeout": 15}
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                raw = ydl.extract_info(norm_url, download=False)
+            if not raw:
+                raise ValueError("هیچ رسانه‌ای در این لینک پیدا نشد.")
+            info = raw["entries"][0] if raw.get("_type") == "playlist" and raw.get("entries") else raw
+            if isinstance(info, dict):
+                self._put_cached_info(norm_url, info)
+
+        media_info = self._build_media_info(norm_url, info)
+        if not media_info.thumbnail:
+            raise ValueError("تصویر کاور برای این لینک یافت نشد.")
+
+        emit_fn(
+            ProgressUpdate(
+                stage="downloading",
+                pct=45.0,
+                speed="دریافت مستقیم",
+                eta="چند لحظه",
+                title=media_info.title,
+                platform=media_info.platform,
+                detail="در حال دریافت کاور با بالاترین کیفیت...",
+            )
+        )
+
+        thumb_url = media_info.thumbnail
+        parsed_ext = Path(urlparse(thumb_url).path).suffix.lower()
+        ext = parsed_ext if parsed_ext in {".jpg", ".jpeg", ".png", ".webp"} else ".jpg"
+        out_file = work_dir / f"cover{ext}"
+
+        curl_bin = shutil.which("curl")
+        proxy = self.settings.effective_ytdlp_proxy
+        downloaded = False
+        if curl_bin:
+            cmd = [curl_bin, "-fsSL", "--connect-timeout", "10", "--max-time", "30"]
+            if proxy:
+                cmd.extend(["--proxy", "socks5h://" + proxy[9:] if proxy.lower().startswith("socks5://") else proxy])
+            cmd.extend(["-o", str(out_file), thumb_url])
+            res = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            downloaded = res.returncode == 0 and out_file.exists() and out_file.stat().st_size > 0
+
+        if not downloaded:
+            req = urllib.request.Request(thumb_url, headers={"User-Agent": "Mozilla/5.0"})
+            handlers = [urllib.request.ProxyHandler({"http": proxy, "https": proxy})] if (proxy and not proxy.lower().startswith("socks")) else []
+            opener = urllib.request.build_opener(*handlers)
+            with opener.open(req, timeout=20) as resp:
+                out_file.write_bytes(resp.read())
+
+        if ext == ".webp":
+            ffmpeg_bin = shutil.which("ffmpeg")
+            if ffmpeg_bin:
+                jpg_file = work_dir / "cover.jpg"
+                conv = subprocess.run(
+                    [ffmpeg_bin, "-y", "-nostdin", "-loglevel", "error", "-i", str(out_file), "-q:v", "2", str(jpg_file)],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                if conv.returncode == 0 and jpg_file.exists() and jpg_file.stat().st_size > 0:
+                    out_file.unlink(missing_ok=True)
+                    out_file = jpg_file
+
+        return DownloadResult(
+            file_path=out_file,
+            title=media_info.title,
+            uploader=media_info.uploader,
+            platform=media_info.platform,
+            duration=media_info.duration,
+            width=None,
+            height=None,
+            is_audio=False,
+            file_size_bytes=out_file.stat().st_size,
+            work_dir=work_dir,
+            elapsed_seconds=max(0.1, time.monotonic() - started_at),
+        )
+
     def _aria2_fetch_stream(
         self,
         aria2_bin: str,
@@ -716,14 +1124,17 @@ class StardownExtractor:
         platform: str,
         min_interval: float,
         emit_fn: Callable[[ProgressUpdate], None],
+        raw_hook: Callable[[float, float, float | None, int | None], None] | None = None,
     ) -> Path:
         cmd = [
             aria2_bin,
             "--continue=true",
-            "--max-connection-per-server=8",
-            "--split=8",
-            "--min-split-size=2M",
+            "--max-connection-per-server=16",
+            "--split=16",
+            "--min-split-size=1M",
             "--stream-piece-selector=geom",
+            "--optimize-concurrent-downloads=true",
+            "--http-accept-gzip=true",
             "--lowest-speed-limit=25K",
             "--max-tries=5",
             "--retry-wait=1",
@@ -779,11 +1190,14 @@ class StardownExtractor:
                     parsed = parse_aria2_progress(line)
                     if not parsed:
                         continue
+                    dl_b, tot_b, local_pct, spd_bps, eta_sec = parsed
+                    if raw_hook is not None:
+                        raw_hook(dl_b, tot_b, spd_bps, eta_sec)
+                        continue
                     now = time.monotonic()
                     if last_emit != 0.0 and (now - last_emit) < min_interval:
                         continue
                     last_emit = now
-                    dl_b, tot_b, local_pct, spd_bps, eta_sec = parsed
                     overall_pct = min(98.0, max(1.0, pct_start + (local_pct / 100.0) * pct_span))
                     dl_txt = format_bytes_human(dl_b)
                     tot_txt = format_bytes_human(tot_b)
@@ -797,7 +1211,7 @@ class StardownExtractor:
                             downloaded_text=dl_txt,
                             title=title,
                             platform=platform,
-                            detail=f"دریافت‌شده: {dl_txt} از {tot_txt} (اتصال پرسرعت چندکاناله)",
+                            detail=f"دریافت‌شده: {dl_txt} از {tot_txt} (اتصال پرسرعت ۱۶ کاناله)",
                         )
                     )
             rc = proc.wait(timeout=20)
@@ -813,7 +1227,8 @@ class StardownExtractor:
 
     def _try_turbo_aria2_download(
         self,
-        url: str,
+        norm_url: str,
+        preset: str,
         fmt_selector: str,
         is_audio: bool,
         work_dir: Path,
@@ -826,25 +1241,38 @@ class StardownExtractor:
         if not aria2_bin:
             return None
 
-        opts = {
-            **self._base_options(),
-            "format": fmt_selector,
-            "skip_download": True,
-            "socket_timeout": 15,
-        }
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=False)
-        if not info:
-            return None
-        if info.get("_type") == "playlist" and info.get("entries"):
-            info = info["entries"][0]
-
+        # Fast-path: Zero-reprobe stream selection from probe cache (<1ms startup!)
+        used_cache = False
+        info = self._get_cached_info(norm_url)
         streams: list[dict[str, Any]] = []
-        if info.get("requested_formats"):
-            streams = list(info["requested_formats"])
-        elif info.get("url"):
-            streams = [info]
-        if not streams or len(streams) > 2:
+        if info is not None:
+            picked = self._select_cached_streams(info, preset, has_ffmpeg=bool(ffmpeg_bin))
+            if picked:
+                streams = picked
+                used_cache = True
+
+        if not streams:
+            opts = {
+                **self._base_options(),
+                "format": fmt_selector,
+                "skip_download": True,
+                "socket_timeout": 15,
+            }
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(norm_url, download=False)
+            if not info:
+                return None
+            if info.get("_type") == "playlist" and info.get("entries"):
+                info = info["entries"][0]
+            if isinstance(info, dict) and info.get("formats"):
+                self._put_cached_info(norm_url, info)
+
+            if info.get("requested_formats"):
+                streams = list(info["requested_formats"])
+            elif info.get("url"):
+                streams = [info]
+
+        if not info or not streams or len(streams) > 2:
             return None
         if len(streams) == 2 and not ffmpeg_bin:
             return None
@@ -854,11 +1282,7 @@ class StardownExtractor:
         max_bytes = self.settings.max_file_size_mb * 1024 * 1024
         est_total = 0
         for st in streams:
-            proto = str(st.get("protocol") or "").lower()
-            st_url = str(st.get("url") or "")
-            if proto not in {"http", "https"} or not st_url.startswith(("http://", "https://")):
-                return None
-            if ".m3u8" in st_url.lower() or ".mpd" in st_url.lower():
+            if not _is_direct_http_fmt(st):
                 return None
             st_size = int(st.get("filesize") or st.get("filesize_approx") or 0)
             est_total += st_size
@@ -877,30 +1301,103 @@ class StardownExtractor:
                 size_text=format_bytes_human(est_total) if est_total > 0 else "—",
                 title=title,
                 platform=platform,
-                detail="اتصال پرسرعت چندکاناله برقرار شد...",
+                detail="اتصال پرسرعت ۱۶ کاناله برقرار شد...",
             )
         )
 
-        downloaded_paths: list[Path] = []
-        spans = [(6.0, 92.0)] if len(streams) == 1 else [(6.0, 78.0), (84.0, 14.0)]
-        for idx, st in enumerate(streams):
-            ext = re.sub(r"[^a-zA-Z0-9]", "", str(st.get("ext") or "mp4")) or "mp4"
-            headers = st.get("http_headers") or info.get("http_headers")
-            p_start, p_span = spans[idx]
-            path = self._aria2_fetch_stream(
-                aria2_bin,
-                str(st["url"]),
-                headers,
-                work_dir,
-                f"stream_{idx}.{ext}",
-                pct_start=p_start,
-                pct_span=p_span,
-                title=title,
-                platform=platform,
-                min_interval=min_interval,
-                emit_fn=emit_fn,
-            )
-            downloaded_paths.append(path)
+        try:
+            if len(streams) == 2:
+                # Parallel Dual-Stream DASH Download: fetch video & audio simultaneously!
+                agg_lock = threading.Lock()
+                dl_parts = [0.0, 0.0]
+                tot_parts = [
+                    float(streams[0].get("filesize") or streams[0].get("filesize_approx") or 0.0),
+                    float(streams[1].get("filesize") or streams[1].get("filesize_approx") or 0.0),
+                ]
+                spd_parts = [0.0, 0.0]
+                last_agg_emit = 0.0
+
+                def _make_hook(slot: int) -> Callable[[float, float, float | None, int | None], None]:
+                    def _hook(dl_b: float, tot_b: float, spd_bps: float | None, _eta: int | None) -> None:
+                        nonlocal last_agg_emit
+                        with agg_lock:
+                            dl_parts[slot] = dl_b
+                            if tot_b > 0:
+                                tot_parts[slot] = tot_b
+                            spd_parts[slot] = float(spd_bps or 0.0)
+                            now = time.monotonic()
+                            if last_agg_emit != 0.0 and (now - last_agg_emit) < min_interval:
+                                return
+                            last_agg_emit = now
+                            sum_dl = dl_parts[0] + dl_parts[1]
+                            sum_tot = tot_parts[0] + tot_parts[1]
+                            sum_spd = spd_parts[0] + spd_parts[1]
+                        pct = min(98.0, max(6.0, 6.0 + (sum_dl / sum_tot) * 92.0)) if sum_tot > 0 else 50.0
+                        eta_s = int((sum_tot - sum_dl) / sum_spd) if (sum_spd > 0 and sum_tot > sum_dl) else None
+                        dl_txt = format_bytes_human(sum_dl)
+                        tot_txt = format_bytes_human(sum_tot) if sum_tot > 0 else "—"
+                        emit_fn(
+                            ProgressUpdate(
+                                stage="downloading",
+                                pct=pct,
+                                speed=format_speed_persian(sum_spd),
+                                eta=format_eta_persian(eta_s),
+                                size_text=tot_txt,
+                                downloaded_text=dl_txt,
+                                title=title,
+                                platform=platform,
+                                detail=f"دریافت همزمان صدا و تصویر: {dl_txt} از {tot_txt}",
+                            )
+                        )
+
+                    return _hook
+
+                def _fetch_idx(idx: int) -> Path:
+                    st = streams[idx]
+                    ext = re.sub(r"[^a-zA-Z0-9]", "", str(st.get("ext") or "mp4")) or "mp4"
+                    headers = st.get("http_headers") or info.get("http_headers")
+                    return self._aria2_fetch_stream(
+                        aria2_bin,
+                        str(st["url"]),
+                        headers,
+                        work_dir,
+                        f"stream_{idx}.{ext}",
+                        pct_start=6.0,
+                        pct_span=92.0,
+                        title=title,
+                        platform=platform,
+                        min_interval=min_interval,
+                        emit_fn=emit_fn,
+                        raw_hook=_make_hook(idx),
+                    )
+
+                with ThreadPoolExecutor(max_workers=2, thread_name_prefix="sd-aria2") as pair_pool:
+                    f0 = pair_pool.submit(_fetch_idx, 0)
+                    f1 = pair_pool.submit(_fetch_idx, 1)
+                    downloaded_paths = [f0.result(), f1.result()]
+            else:
+                st = streams[0]
+                ext = re.sub(r"[^a-zA-Z0-9]", "", str(st.get("ext") or "mp4")) or "mp4"
+                headers = st.get("http_headers") or info.get("http_headers")
+                downloaded_paths = [
+                    self._aria2_fetch_stream(
+                        aria2_bin,
+                        str(st["url"]),
+                        headers,
+                        work_dir,
+                        f"stream_0.{ext}",
+                        pct_start=6.0,
+                        pct_span=92.0,
+                        title=title,
+                        platform=platform,
+                        min_interval=min_interval,
+                        emit_fn=emit_fn,
+                    )
+                ]
+        except Exception:
+            if used_cache:
+                self.invalidate_cache(norm_url)
+            raise
 
         total_disk = sum(p.stat().st_size for p in downloaded_paths)
         needs_ffmpeg = is_audio or len(downloaded_paths) == 2
@@ -921,32 +1418,70 @@ class StardownExtractor:
         if is_audio:
             audio_fmt = self.settings.audio_format
             out_file = work_dir / f"output.{audio_fmt}"
-            codec_args = (
-                ["-c:a", "libmp3lame", "-b:a", "320k"]
-                if audio_fmt == "mp3"
-                else (["-c:a", "libopus", "-b:a", "192k"] if audio_fmt == "opus" else ["-c:a", "aac", "-b:a", "192k"])
+            src_ext = downloaded_paths[0].suffix.lower().lstrip(".")
+            src_acodec = str(streams[0].get("acodec") or "").lower()
+            meta_args = ["-metadata", f"title={title}"]
+            if uploader and uploader != "نامشخص":
+                meta_args.extend(["-metadata", f"artist={uploader}"])
+
+            # Zero-transcode fast stream copy when container/codec already matches target!
+            can_copy = (audio_fmt == "m4a" and (src_ext == "m4a" or "mp4a" in src_acodec)) or (
+                audio_fmt == "opus" and (src_ext == "opus" or "opus" in src_acodec)
             )
-            subprocess.run(
-                [
-                    ffmpeg_bin,
-                    "-y",
-                    "-nostdin",
-                    "-loglevel",
-                    "error",
-                    "-threads",
-                    "0",
-                    "-i",
-                    str(downloaded_paths[0]),
-                    "-vn",
-                    *codec_args,
-                    str(out_file),
-                ],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                check=True,
-                timeout=180,
-            )
+            copied_ok = False
+            if can_copy:
+                copy_run = subprocess.run(
+                    [
+                        ffmpeg_bin,
+                        "-y",
+                        "-nostdin",
+                        "-loglevel",
+                        "error",
+                        "-threads",
+                        "0",
+                        "-i",
+                        str(downloaded_paths[0]),
+                        "-vn",
+                        "-c:a",
+                        "copy",
+                        *meta_args,
+                        str(out_file),
+                    ],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    timeout=60,
+                )
+                copied_ok = copy_run.returncode == 0 and out_file.exists() and out_file.stat().st_size > 0
+
+            if not copied_ok:
+                codec_args = (
+                    ["-c:a", "libmp3lame", "-b:a", "320k"]
+                    if audio_fmt == "mp3"
+                    else (["-c:a", "libopus", "-b:a", "192k"] if audio_fmt == "opus" else ["-c:a", "aac", "-b:a", "192k"])
+                )
+                subprocess.run(
+                    [
+                        ffmpeg_bin,
+                        "-y",
+                        "-nostdin",
+                        "-loglevel",
+                        "error",
+                        "-threads",
+                        "0",
+                        "-i",
+                        str(downloaded_paths[0]),
+                        "-vn",
+                        *codec_args,
+                        *meta_args,
+                        str(out_file),
+                    ],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    check=True,
+                    timeout=180,
+                )
         elif len(downloaded_paths) == 2:
             out_file = work_dir / "output.mp4"
             # Skip slow second-pass +faststart disk rewrite on large files (>25MB) so merge finishes in <0.5s
@@ -1039,6 +1574,7 @@ class StardownExtractor:
         *,
         min_progress_interval: float = 1.2,
     ) -> DownloadResult:
+        norm_url = normalize_media_url(url)
         async with self._semaphore:
             loop = asyncio.get_running_loop()
             started_at = time.monotonic()
@@ -1097,10 +1633,14 @@ class StardownExtractor:
                     )
 
             def _run() -> DownloadResult:
+                if preset == "thumb":
+                    return self._download_thumbnail_only(norm_url, work_dir, started_at, _emit)
+
                 # Try multi-connection aria2c turbo engine first for direct HTTP/HTTPS streams
                 try:
                     turbo_res = self._try_turbo_aria2_download(
-                        url,
+                        norm_url,
+                        preset,
                         fmt_selector,
                         is_audio,
                         work_dir,
@@ -1135,7 +1675,7 @@ class StardownExtractor:
                     "max_filesize": self.settings.max_file_size_mb * 1024 * 1024,
                 }
                 with yt_dlp.YoutubeDL(opts) as ydl:
-                    info = ydl.extract_info(url, download=True)
+                    info = ydl.extract_info(norm_url, download=True)
                     if not info:
                         raise RuntimeError("دانلود فایل ناموفق بود.")
                     if info.get("_type") == "playlist" and info.get("entries"):
@@ -1150,14 +1690,17 @@ class StardownExtractor:
                     raise FileNotFoundError("فایل خروجی پس از دانلود یافت نشد.")
 
                 out_file = candidates[0]
+                req_fmts = info.get("requested_formats") or []
+                vid_w = info.get("width") or (req_fmts[0].get("width") if req_fmts else None)
+                vid_h = info.get("height") or (req_fmts[0].get("height") if req_fmts else None)
                 return DownloadResult(
                     file_path=out_file,
                     title=str(info.get("title") or out_file.stem)[:180],
                     uploader=str(info.get("uploader") or info.get("channel") or "نامشخص")[:60],
                     platform=localize_platform(info.get("extractor_key")),
                     duration=int(info.get("duration") or 0),
-                    width=info.get("width"),
-                    height=info.get("height"),
+                    width=vid_w,
+                    height=vid_h,
                     is_audio=is_audio,
                     file_size_bytes=out_file.stat().st_size,
                     work_dir=work_dir,
@@ -1165,7 +1708,7 @@ class StardownExtractor:
                 )
 
             try:
-                return await asyncio.wait_for(loop.run_in_executor(None, _run), timeout=480)
+                return await asyncio.wait_for(loop.run_in_executor(self._download_pool, _run), timeout=480)
             except BaseException:
                 self.cleanup(work_dir)
                 raise
@@ -1301,7 +1844,7 @@ _SHARED_CSS = (
 )
 
 _DATA_HELPER_JS = (
-    "function fa(s){return String(s).replace(/\\d/g,function(d){return '۰۱۲۳۴۵۶۷۸۹'[d];});}"
+    "function fa(s){return String(s).replace(/\\\\d/g,function(d){return '۰۱۲۳۴۵۶۷۸۹'[d];});}"
     "function readData(){"
     "var raw=(window.TelegramWidget&&window.TelegramWidget.chatData)||'{}';"
     "if(typeof raw==='string'){try{return JSON.parse(raw);}catch(e){return {};}}"
@@ -1684,12 +2227,16 @@ def render_media_caption_html(
 
 
 def render_stats_fallback_html(data: dict[str, Any]) -> str:
+    access_line = ""
+    if data.get("access"):
+        access_line = f"├ 🔐 سطح دسترسی: <b>{esc(str(data['access']))}</b>\\n"
     return (
         "⚙️ <b>پنل مدیریت اِستارداون (ویژه ادمین)</b>\\n\\n"
         "<blockquote>╭ <b>وضعیت لحظه‌ای سرور</b>\\n"
-        f"├ ✅ دانلودهای موفق این نشست: <b>{esc(fa_num(data.get('downloads', 0)))}</b>\\n"
+        f"├ ✅ کل دانلودهای موفق: <b>{esc(fa_num(data.get('downloads', 0)))}</b>\\n"
         f"├ 📡 حالت اتصال تلگرام: <b>{esc(str(data.get('mode', 'استاندارد')))}</b> (سقف <b>{esc(str(data.get('limit', '۵۰ مگابایت')))}</b>)\\n"
         f"├ 👥 دانلود خودکار در گروه: <b>{esc(str(data.get('group', 'فعال')))}</b>\\n"
+        f"{access_line}"
         f"├ ⚡️ حداکثر دانلود همزمان: <b>{esc(fa_num(data.get('concurrency', 3)))}</b>\\n"
         f"├ 🌐 اتصال تلگرام: <b>{esc(str(data.get('tg_proxy', 'مستقیم')))}</b>\\n"
         f"╰ 🔀 اتصال دانلودر: <b>{esc(str(data.get('dl_proxy', 'مستقیم')))}</b></blockquote>"
@@ -1701,7 +2248,8 @@ def render_help_fallback_html(data: dict[str, Any]) -> str:
     text = (
         "📘 <b>راهنمای استفاده از اِستارداون</b>\\n\\n"
         "<blockquote>╭ <b>۱. دانلود در گفتگوی خصوصی</b>\\n"
-        "╰ لینک هر ویدئو، ریلز، استوری یا موزیک را بفرستید و کیفیت دلخواه را انتخاب کنید.</blockquote>\\n\\n"
+        "├ لینک هر ویدئو، ریلز، استوری یا موزیک را بفرستید و کیفیت دلخواه را انتخاب کنید.\\n"
+        "╰ همچنین می‌توانید تا ۴ لینک را همزمان در یک پیام بفرستید تا یک‌جا دانلود شوند.</blockquote>\\n\\n"
         "<blockquote>╭ <b>۲. دانلود در گروه‌ها</b>\\n"
         "├ بات را به گروه اضافه و ادمین کنید تا هر لینک خودکار با بهترین کیفیت دانلود شود.\\n"
         "╰ همچنین می‌توانید با دستور <code>/dl لینک</code> یا ریپلای <code>/dl</code> روی هر پیام لینک‌دار، فایل را دریافت کنید.</blockquote>"
@@ -1724,6 +2272,15 @@ class WidgetMessenger:
     def __init__(self) -> None:
         self._widget_supported: bool | None = None
         self._chat_cooldown_until: dict[int, float] = {}
+        self._last_payload_hash: dict[tuple[int, int], int] = {}
+
+    def prune_state(self) -> None:
+        now = time.monotonic()
+        expired = [cid for cid, until in self._chat_cooldown_until.items() if until <= now]
+        for cid in expired:
+            self._chat_cooldown_until.pop(cid, None)
+        if len(self._last_payload_hash) > 1024:
+            self._last_payload_hash.clear()
 
     async def send(
         self,
@@ -1739,10 +2296,11 @@ class WidgetMessenger:
         message_thread_id: int | None = None,
     ) -> WidgetHandle:
         if allow_widget and self._widget_supported is not False:
+            raw_json = json.dumps(data, ensure_ascii=False)
             payload: dict[str, Any] = {
                 "chat_id": chat_id,
                 "html": widget_html,
-                "chat_data": json.dumps(data, ensure_ascii=False),
+                "chat_data": raw_json,
             }
             if reply_markup is not None:
                 payload["reply_markup"] = reply_markup.to_dict()
@@ -1755,9 +2313,11 @@ class WidgetMessenger:
                 resp = await bot.do_api_request("sendWidget", api_kwargs=payload)
                 if isinstance(resp, dict) and resp.get("message_id"):
                     self._widget_supported = True
+                    mid = int(resp["message_id"])
+                    self._last_payload_hash[(chat_id, mid)] = hash(raw_json)
                     return WidgetHandle(
                         chat_id=chat_id,
-                        message_id=int(resp["message_id"]),
+                        message_id=mid,
                         is_widget=True,
                     )
             except TelegramError as exc:
@@ -1790,6 +2350,7 @@ class WidgetMessenger:
                 send_kwargs.pop("message_thread_id", None)
                 msg = await bot.send_message(**send_kwargs)
 
+        self._last_payload_hash[(chat_id, msg.message_id)] = hash(fallback_html)
         return WidgetHandle(chat_id=chat_id, message_id=msg.message_id, is_widget=False)
 
     async def update(
@@ -1806,15 +2367,21 @@ class WidgetMessenger:
         if not force and now < self._chat_cooldown_until.get(handle.chat_id, 0.0):
             return
 
+        key = (handle.chat_id, handle.message_id)
         if handle.is_widget:
+            raw_json = json.dumps(data, ensure_ascii=False)
+            h_val = hash(raw_json)
+            if self._last_payload_hash.get(key) == h_val and reply_markup is None:
+                return
             payload: dict[str, Any] = {
                 "chat_id": handle.chat_id,
                 "message_id": handle.message_id,
-                "chat_data": json.dumps(data, ensure_ascii=False),
+                "chat_data": raw_json,
             }
             for attempt in range(2 if force else 1):
                 try:
                     await bot.do_api_request("editMessageWidgetData", api_kwargs=payload)
+                    self._last_payload_hash[key] = h_val
                     return
                 except RetryAfter as exc:
                     wait_s = float(exc.retry_after)
@@ -1827,6 +2394,9 @@ class WidgetMessenger:
                     logger.debug("editMessageWidgetData skipped: %s", exc)
                     return
 
+        h_val = hash(fallback_html)
+        if self._last_payload_hash.get(key) == h_val and reply_markup is None:
+            return
         for attempt in range(2 if force else 1):
             try:
                 await bot.edit_message_text(
@@ -1837,6 +2407,7 @@ class WidgetMessenger:
                     reply_markup=reply_markup,
                     disable_web_page_preview=True,
                 )
+                self._last_payload_hash[key] = h_val
                 return
             except RetryAfter as exc:
                 wait_s = float(exc.retry_after)
@@ -1849,8 +2420,8 @@ class WidgetMessenger:
                 logger.debug("edit_message_text skipped: %s", exc)
                 return
 
-    @staticmethod
-    async def delete(bot: Bot, handle: WidgetHandle) -> None:
+    async def delete(self, bot: Bot, handle: WidgetHandle) -> None:
+        self._last_payload_hash.pop((handle.chat_id, handle.message_id), None)
         try:
             await bot.delete_message(chat_id=handle.chat_id, message_id=handle.message_id)
         except TelegramError:
@@ -1872,9 +2443,11 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
 import uuid
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Final
 from urllib.parse import urlparse
 
@@ -1899,6 +2472,7 @@ from telegram.ext import (
 
 from config import Settings
 from downloader import (
+    MediaInfo,
     ProgressUpdate,
     StardownExtractor,
     format_bytes_human,
@@ -1908,6 +2482,7 @@ from downloader import (
     format_resolution_persian,
     is_likely_media_url,
     is_unsupported_media_error,
+    normalize_media_url,
     platform_emoji,
     sanitize_user_error,
     to_persian_digits,
@@ -1948,6 +2523,7 @@ QUALITY_LABELS: Final[dict[str, str]] = {
     "720": "کیفیت ۷۲۰ (اچ‌دی)",
     "480": "کیفیت ۴۸۰ (کم‌حجم)",
     "audio": "فقط صدا",
+    "thumb": "تصویر کاور اصلی",
 }
 
 AUDIO_LABELS: Final[dict[str, str]] = {
@@ -1957,26 +2533,46 @@ AUDIO_LABELS: Final[dict[str, str]] = {
 }
 
 
-def extract_first_url(msg: Any) -> str | None:
-    """Extract first URL from Telegram entities (URL / TEXT_LINK) or plain text/caption."""
-    if msg is None:
-        return None
+def extract_all_urls(msg: Any, *, limit: int = 4) -> list[str]:
+    """Extract up to 'limit' deduplicated URLs from Telegram entities or plain text/caption."""
+    if msg is None or limit <= 0:
+        return []
     text = getattr(msg, "text", None) or getattr(msg, "caption", None) or ""
     entities = getattr(msg, "entities", None) or getattr(msg, "caption_entities", None) or ()
+    found: list[str] = []
+    seen: set[str] = set()
+
+    def _push(raw_url: str) -> None:
+        cleaned = raw_url.strip().rstrip(".,);!؟،")
+        if not cleaned:
+            return
+        full = cleaned if cleaned.lower().startswith(("http://", "https://")) else f"https://{cleaned}"
+        if full not in seen:
+            seen.add(full)
+            found.append(full)
+
     for ent in entities:
         ent_type = getattr(ent, "type", None)
         if ent_type in {MessageEntityType.TEXT_LINK, "text_link"} and getattr(ent, "url", None):
-            return str(ent.url).strip()
-        if ent_type in {MessageEntityType.URL, "url"}:
+            _push(str(ent.url))
+        elif ent_type in {MessageEntityType.URL, "url"}:
             offset = int(getattr(ent, "offset", 0))
             length = int(getattr(ent, "length", 0))
-            raw = text[offset : offset + length].strip().rstrip(".,);!؟،")
-            if raw:
-                return raw if raw.lower().startswith(("http://", "https://")) else f"https://{raw}"
-    match = URL_REGEX.search(text)
-    if match:
-        return match.group(0).rstrip(".,);!؟،")
-    return None
+            _push(text[offset : offset + length])
+        if len(found) >= limit:
+            return found[:limit]
+
+    for m in URL_REGEX.finditer(text):
+        _push(m.group(0))
+        if len(found) >= limit:
+            break
+    return found[:limit]
+
+
+def extract_first_url(msg: Any) -> str | None:
+    """Extract first URL from Telegram entities (URL / TEXT_LINK) or plain text/caption."""
+    urls = extract_all_urls(msg, limit=1)
+    return urls[0] if urls else None
 
 
 @dataclass(slots=True)
@@ -1986,20 +2582,86 @@ class PendingRequest:
     title: str
     platform: str
     preview_handle: WidgetHandle | None = None
+    created_at: float = field(default_factory=time.monotonic)
 
 
 class StardownBot:
+    _PENDING_TTL: float = 1800.0
+    _PENDING_MAX: int = 1000
+    _MEMBER_CACHE_TTL: float = 120.0
+
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self.extractor = StardownExtractor(settings)
         self.widgets = WidgetMessenger()
         self.pending: dict[str, PendingRequest] = {}
+        self._member_cache: dict[tuple[str, int], float] = {}
         self.total_downloads = 0
         self.bot_username = ""
         self._cleanup_task: asyncio.Task[None] | None = None
         self._local_api_active = False
         self._local_api_base = ""
         self._local_uri_ok = True
+        self._load_state()
+
+    def _can_persist_state(self) -> bool:
+        sf = self.settings.state_file
+        return sf.is_absolute() or sf.exists()
+
+    def _load_state(self) -> None:
+        sf = self.settings.state_file
+        if not sf.exists():
+            return
+        try:
+            raw = json.loads(sf.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                return
+            self.total_downloads = max(0, int(raw.get("total_downloads") or 0))
+            saved_allowed = raw.get("allowed_ids")
+            if isinstance(saved_allowed, list):
+                for uid in saved_allowed:
+                    if isinstance(uid, int) or (isinstance(uid, str) and uid.isdigit()):
+                        self.settings.allowed_ids.add(int(uid))
+            if isinstance(raw.get("group_auto_download"), bool):
+                self.settings.group_auto_download = bool(raw["group_auto_download"])
+            if raw.get("access_policy") in {"public", "whitelist"}:
+                self.settings.access_policy = str(raw["access_policy"])
+        except Exception as exc:
+            logger.debug("Skipping state load from %s: %s", sf, exc)
+
+    def _save_state(self) -> None:
+        if not self._can_persist_state():
+            return
+        sf = self.settings.state_file
+        try:
+            sf.parent.mkdir(parents=True, exist_ok=True)
+            tmp = sf.with_suffix(".tmp")
+            payload = {
+                "total_downloads": self.total_downloads,
+                "allowed_ids": sorted(self.settings.allowed_ids),
+                "group_auto_download": self.settings.group_auto_download,
+                "access_policy": self.settings.access_policy,
+            }
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(sf)
+        except OSError as exc:
+            logger.debug("Could not persist state to %s: %s", sf, exc)
+
+    def _prune_runtime_caches(self) -> None:
+        now = time.monotonic()
+        expired_req = [rid for rid, req in self.pending.items() if (now - req.created_at) > self._PENDING_TTL]
+        for rid in expired_req:
+            self.pending.pop(rid, None)
+        while len(self.pending) > self._PENDING_MAX:
+            oldest_rid = next(iter(self.pending))
+            self.pending.pop(oldest_rid, None)
+
+        expired_mem = [k for k, exp in self._member_cache.items() if exp <= now]
+        for k in expired_mem:
+            self._member_cache.pop(k, None)
+
+        self.extractor.purge_expired_cache()
+        self.widgets.prune_state()
 
     def _is_admin(self, user_id: int) -> bool:
         return user_id in self.settings.admin_ids
@@ -2025,11 +2687,17 @@ class StardownBot:
         return f"{to_persian_digits(self.settings.max_file_size_mb)} مگابایت"
 
     def _stats_payload(self) -> dict[str, Any]:
+        access_txt = (
+            f"لیست مجاز ({to_persian_digits(len(self.settings.allowed_ids))} کاربر)"
+            if self.settings.access_policy == "whitelist"
+            else "عمومی (همه کاربران)"
+        )
         return {
             "downloads": self.total_downloads,
             "mode": "سرور محلی (۲ گیگابایت)" if self.settings.bot_api_mode == "local_api" else "استاندارد",
             "limit": self._limit_label(),
             "group": "فعال" if self.settings.group_auto_download else "غیرفعال",
+            "access": access_txt,
             "concurrency": self.settings.max_concurrent_downloads,
             "tg_proxy": "فعال" if self.settings.proxy_url else "مستقیم",
             "dl_proxy": "فعال" if self.settings.effective_ytdlp_proxy else "مستقیم",
@@ -2037,23 +2705,83 @@ class StardownBot:
 
     def _admin_keyboard(self) -> InlineKeyboardMarkup:
         grp_label = (
-            "👥 دانلود خودکار گروه: فعال ✅ (کلیک برای خاموش)"
+            "👥 دانلود خودکار گروه: فعال ✅"
             if self.settings.group_auto_download
-            else "👥 دانلود خودکار گروه: غیرفعال ⏸ (کلیک برای روشن)"
+            else "👥 دانلود خودکار گروه: غیرفعال ⏸"
+        )
+        acc_label = (
+            "🔐 دسترسی: لیست مجاز (تغییر به عمومی)"
+            if self.settings.access_policy == "whitelist"
+            else "🌐 دسترسی: عمومی (تغییر به لیست مجاز)"
         )
         return InlineKeyboardMarkup(
             [
                 [InlineKeyboardButton(grp_label, callback_data="adm:toggle_group")],
+                [InlineKeyboardButton(acc_label, callback_data="adm:toggle_access")],
                 [
                     InlineKeyboardButton("🔄 بروزرسانی آمار", callback_data="adm:refresh"),
-                    InlineKeyboardButton("⬆️ بروزرسانی هسته", callback_data="adm:update_core"),
+                    InlineKeyboardButton("🧹 پاک‌سازی کش", callback_data="adm:clean"),
                 ],
+                [InlineKeyboardButton("⬆️ بروزرسانی هسته دانلود", callback_data="adm:update_core")],
             ]
         )
 
+    def _build_quality_keyboard(self, req_id: str, info: MediaInfo) -> InlineKeyboardMarkup:
+        def _with_size(label: str, key: str) -> str:
+            sz = info.quality_sizes.get(key) or 0
+            if sz > 0:
+                return f"{label} · {format_bytes_human(sz)}"
+            return label
+
+        rows: list[list[InlineKeyboardButton]] = []
+        if info.is_audio_only:
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        _with_size("🎵 دانلود فایل صوتی باکیفیت", "audio"),
+                        callback_data=f"dl:{req_id}:audio",
+                    )
+                ]
+            )
+        else:
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        _with_size("⚡️ دانلود فوری (بهترین کیفیت)", "best"),
+                        callback_data=f"dl:{req_id}:best",
+                    )
+                ]
+            )
+            vid_btns: list[InlineKeyboardButton] = []
+            if info.max_height == 0 or info.max_height >= 1080:
+                vid_btns.append(
+                    InlineKeyboardButton(_with_size("🎬 ۱۰۸۰p", "1080"), callback_data=f"dl:{req_id}:1080")
+                )
+            if info.max_height == 0 or info.max_height >= 720:
+                vid_btns.append(
+                    InlineKeyboardButton(_with_size("🎬 ۷۲۰p", "720"), callback_data=f"dl:{req_id}:720")
+                )
+            if vid_btns:
+                rows.append(vid_btns)
+
+            rows.append(
+                [
+                    InlineKeyboardButton(_with_size("📱 ۴۸۰p کم‌حجم", "480"), callback_data=f"dl:{req_id}:480"),
+                    InlineKeyboardButton(_with_size("🎵 فقط صدا", "audio"), callback_data=f"dl:{req_id}:audio"),
+                ]
+            )
+
+        bottom_row: list[InlineKeyboardButton] = []
+        if info.thumbnail:
+            bottom_row.append(InlineKeyboardButton("🖼 کاور اصلی", callback_data=f"dl:{req_id}:thumb"))
+        bottom_row.append(InlineKeyboardButton("✖️ انصراف", callback_data=f"cancel:{req_id}"))
+        rows.append(bottom_row)
+        return InlineKeyboardMarkup(rows)
+
     async def _periodic_cleanup_loop(self) -> None:
         while True:
-            await asyncio.sleep(900)
+            await asyncio.sleep(600)
+            self._prune_runtime_caches()
             removed = self.extractor.purge_stale_downloads(max_age_seconds=1800)
             if removed:
                 logger.info("Auto-cleaned %d stale temporary item(s) from downloads dir", removed)
@@ -2082,6 +2810,7 @@ class StardownBot:
                 BotCommand("stats", "پنل مدیریت و آمار سرور"),
                 BotCommand("group", "تنظیم دانلود خودکار در گروه‌ها"),
                 BotCommand("allow", "افزودن کاربر به لیست مجاز"),
+                BotCommand("revoke", "حذف کاربر از لیست مجاز"),
                 BotCommand("update_core", "بروزرسانی هسته دانلود"),
             ]
             for admin_id in self.settings.admin_ids:
@@ -2098,15 +2827,25 @@ class StardownBot:
     async def _post_shutdown(self, app: Application) -> None:
         if self._cleanup_task and not self._cleanup_task.done():
             self._cleanup_task.cancel()
+        self._save_state()
         self.extractor.purge_stale_downloads(max_age_seconds=0)
+        self.extractor.shutdown()
 
     async def _check_force_join(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
         channel = self.settings.force_join_channel
         if not channel or not update.effective_user:
             return True
+        uid = update.effective_user.id
+        if self._is_admin(uid):
+            return True
+        cache_key = (channel, uid)
+        now = time.monotonic()
+        if self._member_cache.get(cache_key, 0.0) > now:
+            return True
         try:
-            member = await context.bot.get_chat_member(channel, update.effective_user.id)
+            member = await context.bot.get_chat_member(channel, uid)
             if member.status in {"member", "administrator", "creator"}:
+                self._member_cache[cache_key] = now + self._MEMBER_CACHE_TTL
                 return True
         except (BadRequest, Forbidden):
             return True
@@ -2180,7 +2919,7 @@ class StardownBot:
     async def _send_help_card(self, bot, chat_id: int, user_id: int, *, is_private: bool) -> None:
         admin_hint = ""
         if is_private and self._is_admin(user_id):
-            admin_hint = "دستورات مدیریتی (ویژه ادمین): آمار /stats · گروه /group · مجوز /allow · بروزرسانی /update_core"
+            admin_hint = "دستورات مدیریتی (ویژه ادمین): آمار /stats · گروه /group · مجوز /allow · لغو /revoke · بروزرسانی /update_core"
         data = {"admin_hint": admin_hint}
         await self.widgets.send(
             bot,
@@ -2222,8 +2961,10 @@ class StardownBot:
         arg = context.args[0].lower() if context.args else ""
         if arg in {"on", "enable", "true", "فعال", "روشن"}:
             self.settings.group_auto_download = True
+            self._save_state()
         elif arg in {"off", "disable", "false", "غیرفعال", "خاموش"}:
             self.settings.group_auto_download = False
+            self._save_state()
         state = "فعال ✅" if self.settings.group_auto_download else "غیرفعال ⏸"
         await update.effective_message.reply_text(
             f"دانلود خودکار لینک‌ها در گروه‌ها: <b>{state}</b>",
@@ -2236,15 +2977,36 @@ class StardownBot:
         if not self._is_admin(update.effective_user.id):
             return
         if not context.args or not context.args[0].isdigit():
+            allowed_list = "، ".join(f"<code>{uid}</code>" for uid in sorted(self.settings.allowed_ids)) or "خالی"
             await update.effective_message.reply_text(
-                "فرمت صحیح: <code>/allow 123456789</code>",
+                f"فرمت صحیح: <code>/allow 123456789</code>\\nکاربران مجاز فعلی: {allowed_list}",
                 parse_mode=ParseMode.HTML,
             )
             return
         uid = int(context.args[0])
         self.settings.allowed_ids.add(uid)
+        self._save_state()
         await update.effective_message.reply_text(
-            f"کاربر با شناسه <code>{to_persian_digits(uid)}</code> به لیست مجاز اضافه شد.",
+            f"کاربر با شناسه <code>{to_persian_digits(uid)}</code> به لیست مجاز اضافه و ذخیره شد.",
+            parse_mode=ParseMode.HTML,
+        )
+
+    async def cmd_revoke(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not update.effective_message or not update.effective_user:
+            return
+        if not self._is_admin(update.effective_user.id):
+            return
+        if not context.args or not context.args[0].isdigit():
+            await update.effective_message.reply_text(
+                "فرمت صحیح: <code>/revoke 123456789</code>",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+        uid = int(context.args[0])
+        self.settings.allowed_ids.discard(uid)
+        self._save_state()
+        await update.effective_message.reply_text(
+            f"دسترسی کاربر <code>{to_persian_digits(uid)}</code> از لیست مجاز لغو شد.",
             parse_mode=ParseMode.HTML,
         )
 
@@ -2259,8 +3021,8 @@ class StardownBot:
         if self.settings.access_policy == "whitelist" and user_id and not self._is_authorized(user_id):
             return
 
-        url = extract_first_url(msg) or extract_first_url(getattr(msg, "reply_to_message", None))
-        if not url:
+        urls = extract_all_urls(msg, limit=4) or extract_all_urls(getattr(msg, "reply_to_message", None), limit=4)
+        if not urls:
             await msg.reply_text(
                 "برای دانلود کافیست بنویسید: <code>/dl لینک</code> یا روی پیام حاوی لینک عبارت <code>/dl</code> را ریپلای کنید.",
                 parse_mode=ParseMode.HTML,
@@ -2269,18 +3031,19 @@ class StardownBot:
 
         is_private = chat.type == ChatType.PRIVATE
         thread_id = msg.message_thread_id if getattr(msg, "is_topic_message", False) else None
-        await self._execute_download(
-            bot=context.bot,
-            chat_id=chat.id,
-            url=url,
-            preset="best",
-            title_hint="در حال دریافت لینک...",
-            is_private=is_private,
-            reply_to_message_id=msg.message_id,
-            message_thread_id=thread_id,
-            silent_on_unsupported=False,
-            delete_status_on_done=not is_private,
-        )
+        for link in urls:
+            await self._execute_download(
+                bot=context.bot,
+                chat_id=chat.id,
+                url=link,
+                preset="best",
+                title_hint="در حال دریافت لینک...",
+                is_private=is_private,
+                reply_to_message_id=msg.message_id,
+                message_thread_id=thread_id,
+                silent_on_unsupported=False,
+                delete_status_on_done=not is_private,
+            )
 
     async def _run_core_update(self, bot, chat_id: int) -> None:
         status_msg = await bot.send_message(
@@ -2328,7 +3091,8 @@ class StardownBot:
             return
 
         is_group = chat.type in {ChatType.GROUP, ChatType.SUPERGROUP}
-        url = extract_first_url(msg)
+        urls = extract_all_urls(msg, limit=2 if is_group else 4)
+        url = urls[0] if urls else None
 
         if is_group:
             if not url or not self.settings.group_auto_download:
@@ -2337,32 +3101,33 @@ class StardownBot:
             if self.settings.access_policy == "whitelist" and user_id and not self._is_authorized(user_id):
                 return
 
-            logger.info("Group link detected in chat=%s url=%s", chat.id, url)
-            title_hint = "در حال دریافت بهترین کیفیت..."
-            if not is_likely_media_url(url):
-                # Silently verify unknown web URLs before posting in a group so casual links never spam
-                try:
-                    info = await self.extractor.probe(url)
-                    title_hint = info.title
-                except Exception as exc:
-                    if is_unsupported_media_error(exc):
-                        return
-                    logger.debug("Silent group probe skipped for %s: %s", url, exc)
-                    return
-
             thread_id = msg.message_thread_id if getattr(msg, "is_topic_message", False) else None
-            await self._execute_download(
-                bot=context.bot,
-                chat_id=chat.id,
-                url=url,
-                preset="best",
-                title_hint=title_hint,
-                is_private=False,
-                reply_to_message_id=msg.message_id,
-                message_thread_id=thread_id,
-                silent_on_unsupported=True,
-                delete_status_on_done=True,
-            )
+            for grp_url in urls:
+                logger.info("Group link detected in chat=%s url=%s", chat.id, grp_url)
+                title_hint = "در حال دریافت بهترین کیفیت..."
+                if not is_likely_media_url(grp_url):
+                    # Silently verify unknown web URLs before posting in a group so casual links never spam
+                    try:
+                        info = await self.extractor.probe(grp_url)
+                        title_hint = info.title
+                    except Exception as exc:
+                        if is_unsupported_media_error(exc):
+                            continue
+                        logger.debug("Silent group probe skipped for %s: %s", grp_url, exc)
+                        continue
+
+                await self._execute_download(
+                    bot=context.bot,
+                    chat_id=chat.id,
+                    url=grp_url,
+                    preset="best",
+                    title_hint=title_hint,
+                    is_private=False,
+                    reply_to_message_id=msg.message_id,
+                    message_thread_id=thread_id,
+                    silent_on_unsupported=True,
+                    delete_status_on_done=True,
+                )
             return
 
         # Private chat flow
@@ -2377,6 +3142,25 @@ class StardownBot:
             await msg.reply_text("لطفاً یک لینک معتبر و کامل ارسال کنید تا دانلود آن شروع شود.")
             return
 
+        # Batch fast-path: if user sent 2..4 links in one message, download all immediately with default quality
+        if len(urls) > 1:
+            preset_batch = self.settings.default_quality or "best"
+            for batch_url in urls:
+                await self._execute_download(
+                    bot=context.bot,
+                    chat_id=chat.id,
+                    url=batch_url,
+                    preset=preset_batch,
+                    title_hint="در حال دریافت لینک گروهی...",
+                    is_private=True,
+                    reply_to_message_id=msg.message_id,
+                    message_thread_id=None,
+                    silent_on_unsupported=False,
+                    delete_status_on_done=False,
+                )
+            return
+
+        norm_url = normalize_media_url(url)
         probe_data = {
             "status": "scanning",
             "title": "در حال دریافت لیست کیفیت‌ها و فرمت‌های موجود...",
@@ -2393,9 +3177,9 @@ class StardownBot:
         )
 
         try:
-            info = await self.extractor.probe(url)
+            info = await self.extractor.probe(norm_url)
         except Exception as exc:
-            logger.warning("Probe failed for %s: %s", url, exc)
+            logger.warning("Probe failed for %s: %s", norm_url, exc)
             err_data = {
                 "status": "error",
                 "title": "عدم امکان دریافت مشخصات لینک",
@@ -2410,27 +3194,15 @@ class StardownBot:
             )
             return
 
+        self._prune_runtime_caches()
         req_id = uuid.uuid4().hex[:10]
         dur_text = format_duration_persian(info.duration)
-        res_text = format_resolution_persian(info.max_height)
+        res_text = "فقط صوت" if info.is_audio_only else format_resolution_persian(info.max_height)
         views_text = format_compact_count_persian(info.view_count)
         likes_text = format_compact_count_persian(info.like_count)
         est_size_text = format_bytes_human(info.est_size_bytes) if info.est_size_bytes > 0 else ""
 
-        keyboard = InlineKeyboardMarkup(
-            [
-                [InlineKeyboardButton("⚡️ دانلود فوری (بهترین کیفیت)", callback_data=f"dl:{req_id}:best")],
-                [
-                    InlineKeyboardButton("🎬 کیفیت ۱۰۸۰ (فول اچ‌دی)", callback_data=f"dl:{req_id}:1080"),
-                    InlineKeyboardButton("🎬 کیفیت ۷۲۰ (اچ‌دی)", callback_data=f"dl:{req_id}:720"),
-                ],
-                [
-                    InlineKeyboardButton("📱 کیفیت ۴۸۰ (کم‌حجم)", callback_data=f"dl:{req_id}:480"),
-                    InlineKeyboardButton("🎵 فقط فایل صوتی", callback_data=f"dl:{req_id}:audio"),
-                ],
-                [InlineKeyboardButton("✖️ انصراف", callback_data=f"cancel:{req_id}")],
-            ]
-        )
+        keyboard = self._build_quality_keyboard(req_id, info)
 
         meta_summary = views_text or est_size_text or "آماده دریافت"
         preview_data = {
@@ -2458,12 +3230,26 @@ class StardownBot:
             reply_to_message_id=msg.message_id,
         )
         self.pending[req_id] = PendingRequest(
-            url=url,
+            url=norm_url,
             user_id=user.id,
             title=info.title,
             platform=info.platform,
             preview_handle=preview_handle,
         )
+
+    async def _refresh_admin_message(self, query, bot, chat_id: int, *, is_private: bool) -> None:
+        data = self._stats_payload()
+        if query.message:
+            try:
+                await query.edit_message_text(
+                    text=render_stats_fallback_html(data),
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=self._admin_keyboard(),
+                )
+                return
+            except TelegramError:
+                pass
+        await self._send_admin_panel(bot, chat_id, is_private=is_private)
 
     async def handle_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         query = update.callback_query
@@ -2484,39 +3270,34 @@ class StardownBot:
             if not self._is_admin(query.from_user.id):
                 await query.answer("این بخش فقط برای ادمین فعال است.", show_alert=True)
                 return
-            await query.answer()
             chat_id = query.message.chat_id if query.message else query.from_user.id
             is_private = (query.message.chat.type == ChatType.PRIVATE) if query.message else True
             if query.data == "ui:admin":
+                await query.answer()
                 await self._send_admin_panel(context.bot, chat_id, is_private=is_private)
             elif query.data == "adm:toggle_group":
                 self.settings.group_auto_download = not self.settings.group_auto_download
-                if query.message:
-                    data = self._stats_payload()
-                    try:
-                        await query.edit_message_text(
-                            text=render_stats_fallback_html(data),
-                            parse_mode=ParseMode.HTML,
-                            reply_markup=self._admin_keyboard(),
-                        )
-                    except TelegramError:
-                        await self._send_admin_panel(context.bot, chat_id, is_private=is_private)
+                self._save_state()
+                await query.answer("وضعیت دانلود گروه تغییر کرد.")
+                await self._refresh_admin_message(query, context.bot, chat_id, is_private=is_private)
+            elif query.data == "adm:toggle_access":
+                self.settings.access_policy = "whitelist" if self.settings.access_policy != "whitelist" else "public"
+                self._save_state()
+                await query.answer("سطح دسترسی بات بروزرسانی شد.")
+                await self._refresh_admin_message(query, context.bot, chat_id, is_private=is_private)
+            elif query.data == "adm:clean":
+                removed = self.extractor.purge_stale_downloads(max_age_seconds=300)
+                self._prune_runtime_caches()
+                await query.answer(f"پاک‌سازی انجام شد ({to_persian_digits(removed)} مورد موقت حذف شد).")
+                await self._refresh_admin_message(query, context.bot, chat_id, is_private=is_private)
             elif query.data == "adm:refresh":
-                if query.message:
-                    data = self._stats_payload()
-                    try:
-                        await query.edit_message_text(
-                            text=render_stats_fallback_html(data),
-                            parse_mode=ParseMode.HTML,
-                            reply_markup=self._admin_keyboard(),
-                        )
-                    except TelegramError:
-                        await self._send_admin_panel(context.bot, chat_id, is_private=is_private)
+                await query.answer("آمار بروزرسانی شد.")
+                await self._refresh_admin_message(query, context.bot, chat_id, is_private=is_private)
             elif query.data == "adm:update_core":
+                await query.answer()
                 await self._run_core_update(context.bot, chat_id)
             return
 
-        await query.answer()
         parts = query.data.split(":")
         action = parts[0]
         req_id = parts[1] if len(parts) > 1 else ""
@@ -2524,6 +3305,7 @@ class StardownBot:
         chat_id = query.message.chat_id if query.message else query.from_user.id
 
         if not req:
+            await query.answer()
             await context.bot.send_message(
                 chat_id=chat_id,
                 text="این درخواست منقضی شده است؛ لطفاً لینک را دوباره ارسال کنید.",
@@ -2533,6 +3315,7 @@ class StardownBot:
             await query.answer("فقط فرستنده لینک می‌تواند کیفیت را انتخاب کند.", show_alert=True)
             return
 
+        await query.answer()
         if action == "cancel":
             self.pending.pop(req_id, None)
             if req.preview_handle:
@@ -2629,6 +3412,10 @@ class StardownBot:
             "--tcp-nodelay",
             "--connect-timeout",
             "20",
+            "--speed-time",
+            "45",
+            "--speed-limit",
+            "1024",
             "--max-time",
             "600",
             "-H",
@@ -2671,31 +3458,40 @@ class StardownBot:
 
         cmd.extend(["-F", f"{field}=@{upload_path};filename={safe_filename}", endpoint])
 
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        stdout, stderr = await proc.communicate()
+        for attempt in range(2):
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            stdout, stderr = await proc.communicate()
 
-        if stdout:
-            try:
-                data = json.loads(stdout.decode("utf-8", errors="ignore"))
-                if isinstance(data, dict):
-                    if data.get("ok") is True:
-                        return True
-                    desc = str(data.get("description") or "Telegram API error")
-                    code = int(data.get("error_code") or 0)
-                    if code == 400:
-                        raise BadRequest(desc)
-                    raise TelegramError(desc)
-            except json.JSONDecodeError:
-                pass
+            if stdout:
+                try:
+                    data = json.loads(stdout.decode("utf-8", errors="ignore"))
+                    if isinstance(data, dict):
+                        if data.get("ok") is True:
+                            return True
+                        desc = str(data.get("description") or "Telegram API error")
+                        code = int(data.get("error_code") or 0)
+                        if code == 429:
+                            params = data.get("parameters") or {}
+                            retry_s = int(params.get("retry_after") or 3)
+                            if attempt == 0 and retry_s <= 25:
+                                await asyncio.sleep(retry_s + 0.5)
+                                continue
+                            raise RetryAfter(retry_s)
+                        if code == 400:
+                            raise BadRequest(desc)
+                        raise TelegramError(desc)
+                except json.JSONDecodeError:
+                    pass
 
-        if proc.returncode == 28:
-            raise TimedOut("Upload timed out")
-        logger.debug("Fast curl upload fallback (rc=%s): %s", proc.returncode, stderr.decode("utf-8", errors="ignore")[:200])
+            if proc.returncode == 28:
+                raise TimedOut("Upload timed out")
+            logger.debug("Fast curl upload fallback (rc=%s): %s", proc.returncode, stderr.decode("utf-8", errors="ignore")[:200])
+            return False
         return False
 
     async def _send_media_file(self, bot, result, common_send: dict[str, Any]) -> None:
@@ -2931,8 +3727,8 @@ class StardownBot:
                 platform=result.platform,
                 emoji=platform_emoji(result.platform),
                 uploader=result.uploader,
-                quality_label=quality_label if is_audio_file else res_tag,
-                duration_text=format_duration_persian(result.duration),
+                quality_label=quality_label if (is_audio_file or is_photo_file) else res_tag,
+                duration_text="" if is_photo_file else format_duration_persian(result.duration),
                 size_text=size_text,
                 elapsed_text=elapsed_text,
                 bot_tag=bot_tag,
@@ -2984,6 +3780,7 @@ class StardownBot:
             self.extractor.cleanup(result.work_dir, result.file_path)
 
             self.total_downloads += 1
+            self._save_state()
             if delete_status_on_done:
                 await self.widgets.delete(bot, status_handle)
             else:
@@ -3104,6 +3901,7 @@ class StardownBot:
         app.add_handler(CommandHandler("stats", self.cmd_stats))
         app.add_handler(CommandHandler("group", self.cmd_group))
         app.add_handler(CommandHandler("allow", self.cmd_allow))
+        app.add_handler(CommandHandler(["revoke", "disallow"], self.cmd_revoke))
         app.add_handler(CommandHandler("update_core", self.cmd_update_core))
         app.add_handler(CommandHandler("update_ytdlp", self.cmd_update_core))
         app.add_handler(
@@ -3117,6 +3915,13 @@ class StardownBot:
 
 
 def main() -> None:
+    if sys.platform != "win32":
+        with suppress(ImportError):
+            import uvloop  # type: ignore[import-not-found]
+
+            uvloop.install()
+            logger.info("uvloop high-speed event loop enabled")
+
     settings = Settings.from_env()
     bot = StardownBot(settings)
     app = bot.build_application()

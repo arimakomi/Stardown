@@ -49,8 +49,8 @@ function buildInstallSteps(config: StardownConfig): TerminalLine[][] {
     [
       { kind: 'cmd', text: `$ ${buildInstallCommand(config)}` },
       { kind: 'info', text: '[stardown] Checking root privileges & Linux distro (Ubuntu 24.04 LTS)...' },
-      { kind: 'info', text: '[stardown] Installing python3, python3-venv, ffmpeg, git, curl, jq...' },
-      { kind: 'ok', text: '[OK] System dependencies ready (Python 3.12.3, FFmpeg 6.1.1).' },
+      { kind: 'info', text: '[stardown] Installing python3, python3-venv, ffmpeg, aria2, git, curl, jq...' },
+      { kind: 'ok', text: '[OK] System dependencies ready (Python 3.12.3, FFmpeg 6.1.1, aria2c 1.37).' },
     ],
     [
       { kind: 'info', text: '[stardown] Step 1/4 — GitHub Prerequisites' },
@@ -161,7 +161,7 @@ export function SimulatorView({ config }: SimulatorViewProps) {
         { kind: 'cmd', text: '$ stardown doctor' },
         { kind: 'info', text: '=== Stardown Health Diagnostics (doctor) ===' },
         { kind: 'ok', text: '[OK] Service stardown.service is active (running).' },
-        { kind: 'ok', text: '[OK] Python 3.12.3 | yt-dlp 2026.12.01 | FFmpeg 6.1.1' },
+        { kind: 'ok', text: '[OK] Python 3.12.3 | yt-dlp 2026.12.01 | FFmpeg 6.1.1 | aria2c 16-conn' },
         { kind: 'ok', text: '[OK] .env permissions secure (600) | Free disk: 38G' },
         { kind: 'ok', text: '[OK] Telegram API getMe reachable (@stardown_bot) — 0 errors.' },
       ],
