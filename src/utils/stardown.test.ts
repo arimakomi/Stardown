@@ -141,6 +141,11 @@ test('all generated bash scripts and python modules pass real syntax validation'
   for (const file of files) {
     if (file.path.endsWith('.sh')) {
       execFileSync('bash', ['-n'], { input: file.content });
+      assert.doesNotMatch(
+        file.content,
+        /[\u0600-\u06FF]/,
+        `Generated shell script ${file.path} must be 100% English`
+      );
     }
     if (file.path.endsWith('.py')) {
       execFileSync('python3', ['-c', 'import ast, sys; ast.parse(sys.stdin.read())'], {
@@ -175,11 +180,23 @@ test('workspace root contains ready-to-push Stardown files for arimakomi/Stardow
     assert.equal(fs.existsSync(file), true, `Missing root file: ${file}`);
   }
 
+  for (const shFile of ['install.sh', 'stardown-cli.sh', 'publish-github.sh']) {
+    const shContent = fs.readFileSync(shFile, 'utf8');
+    assert.doesNotMatch(
+      shContent,
+      /[\u0600-\u06FF]/,
+      `Root shell script ${shFile} must be 100% English`
+    );
+  }
+
   const { execFileSync } = await import('node:child_process');
   const cliHelp = execFileSync('bash', ['stardown-cli.sh', '--help'], { encoding: 'utf8' });
+  assert.doesNotMatch(cliHelp, /[\u0600-\u06FF]/);
+  assert.match(cliHelp, /Usage:/);
   assert.match(cliHelp, /doctor/);
   assert.match(cliHelp, /set-token/);
   assert.match(cliHelp, /backup/);
+  assert.match(cliHelp, /\$EDITOR/);
 
   const installContent = fs.readFileSync('install.sh', 'utf8');
   assert.match(installContent, /arimakomi/);

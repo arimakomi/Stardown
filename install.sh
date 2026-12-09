@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Stardown — One-Command GitHub Installer for yt-dlp Telegram Downloader Bot
+# Stardown - One-Command GitHub Installer for yt-dlp Telegram Downloader Bot
 # Repository: https://github.com/arimakomi/Stardown
 # Engine:     https://github.com/yt-dlp/yt-dlp
 # ==============================================================================
@@ -31,10 +31,10 @@ err()   { echo -e "${RED}[ERROR]${NC} $*" >&2; }
 require_root() {
   if [[ "${EUID}" -ne 0 ]]; then
     if command -v sudo >/dev/null 2>&1; then
-      warn "نصاب به دسترسی root نیاز دارد؛ اجرای مجدد با sudo..."
+      warn "Installer requires root privileges; re-running with sudo..."
       exec sudo -E bash "$0" "$@"
     else
-      err "لطفاً این دستور را با کاربر root یا sudo اجرا کنید."
+      err "Please run this installer as root or with sudo."
       exit 1
     fi
   fi
@@ -54,7 +54,7 @@ print_banner() {
 }
 
 install_system_dependencies() {
-  info "در حال بررسی و نصب پیش‌نیازهای سیستم (python3, venv, ffmpeg, git, curl)..."
+  info "Checking and installing system prerequisites (python3, venv, ffmpeg, git, curl, jq)..."
   if command -v apt-get >/dev/null 2>&1; then
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -y -qq
@@ -69,25 +69,25 @@ install_system_dependencies() {
   elif command -v apk >/dev/null 2>&1; then
     apk add --no-cache python3 py3-pip ffmpeg git curl ca-certificates jq bash
   else
-    err "پکیج‌منیجر سیستم پشتیبانی نشد. لطفاً python3، ffmpeg و git را دستی نصب کنید."
+    err "Unsupported package manager. Please install python3, ffmpeg, git, curl, and jq manually."
     exit 1
   fi
-  ok "پیش‌نیازهای سیستمی با موفقیت نصب شدند (Python: $(python3 --version), FFmpeg آماده)."
+  ok "System prerequisites ready ($(python3 --version), FFmpeg installed)."
 }
 
 clone_or_update_repo() {
   echo ""
-  info "گام ۱ از ۴ — تنظیمات مخزن گیت‌هاب (GitHub Prerequisites)"
-  read -r -p "نام کاربری گیت‌هاب [${REPO_USER}]: " input_user </dev/tty || true
+  info "Step 1/4 - GitHub Repository Prerequisites"
+  read -r -p "GitHub username [${REPO_USER}]: " input_user </dev/tty || true
   [[ -n "${input_user:-}" ]] && REPO_USER="${input_user}"
 
-  read -r -p "نام مخزن گیت‌هاب [${REPO_NAME}]: " input_repo </dev/tty || true
+  read -r -p "Repository name [${REPO_NAME}]: " input_repo </dev/tty || true
   [[ -n "${input_repo:-}" ]] && REPO_NAME="${input_repo}"
 
-  read -r -p "شاخه (Branch) [${REPO_BRANCH}]: " input_branch </dev/tty || true
+  read -r -p "Git branch [${REPO_BRANCH}]: " input_branch </dev/tty || true
   [[ -n "${input_branch:-}" ]] && REPO_BRANCH="${input_branch}"
 
-  read -r -s -p "توکن گیت‌هاب (فقط اگر مخزن Private است، وگرنه Enter بزنید): " gh_pat </dev/tty || true
+  read -r -s -p "GitHub Personal Access Token (private repos only, press Enter to skip): " gh_pat </dev/tty || true
   echo ""
 
   if [[ -n "${gh_pat:-}" ]]; then
@@ -97,24 +97,24 @@ clone_or_update_repo() {
   fi
 
   if [[ -d "${INSTALL_DIR}/.git" ]]; then
-    info "مخزن Stardown از قبل وجود دارد؛ در حال دریافت آخرین تغییرات..."
+    info "Existing Stardown repository found; pulling latest changes..."
     git -C "${INSTALL_DIR}" fetch --all --quiet
     git -C "${INSTALL_DIR}" checkout "${REPO_BRANCH}" --quiet
     git -C "${INSTALL_DIR}" pull --ff-only origin "${REPO_BRANCH}" --quiet
   else
     rm -rf "${INSTALL_DIR}"
-    info "در حال کلون کردن مخزن از https://github.com/${REPO_USER}/${REPO_NAME}..."
+    info "Cloning https://github.com/${REPO_USER}/${REPO_NAME} (${REPO_BRANCH})..."
     git clone --depth 1 --branch "${REPO_BRANCH}" "${CLONE_URL}" "${INSTALL_DIR}"
   fi
 
   # Remove token from git remote after clone for security
   git -C "${INSTALL_DIR}" remote set-url origin "https://github.com/${REPO_USER}/${REPO_NAME}.git"
-  ok "فایل‌های Stardown در ${INSTALL_DIR} آماده شدند."
+  ok "Stardown source files ready in ${INSTALL_DIR}."
 }
 
 setup_python_env() {
   echo ""
-  info "گام ۲ از ۴ — ساخت محیط ایزوله پایتون و نصب yt-dlp از گیت‌هاب رسمی"
+  info "Step 2/4 - Creating Python virtualenv & installing yt-dlp from GitHub"
   python3 -m venv "${INSTALL_DIR}/.venv"
   "${INSTALL_DIR}/.venv/bin/pip" install --upgrade pip wheel --quiet
   "${INSTALL_DIR}/.venv/bin/pip" install -r "${INSTALL_DIR}/requirements.txt" --quiet
@@ -122,15 +122,15 @@ setup_python_env() {
   "${INSTALL_DIR}/.venv/bin/pip" install --upgrade "git+https://github.com/yt-dlp/yt-dlp.git" --quiet || \
     "${INSTALL_DIR}/.venv/bin/pip" install --upgrade yt-dlp --quiet
   YTDLP_VER=$("${INSTALL_DIR}/.venv/bin/yt-dlp" --version || echo "latest")
-  ok "محیط پایتون و yt-dlp (نسخه ${YTDLP_VER}) با موفقیت نصب شد."
+  ok "Python virtualenv & yt-dlp (${YTDLP_VER}) installed."
 }
 
 collect_telegram_prerequisites() {
   echo ""
-  info "گام ۳ از ۴ — دریافت پیش‌نیازهای تلگرام (Telegram Prerequisites)"
-  echo "  راهنما: توکن بات را از @BotFather و آیدی عددی خود را از @userinfobot بگیرید."
+  info "Step 3/4 - Telegram Bot Prerequisites"
+  echo "  Hint: Get BOT_TOKEN from @BotFather and your numeric ID from @userinfobot."
 
-  read -r -p "پروکسی HTTP/SOCKS5 (اختیاری، مثلاً socks5://127.0.0.1:1080 - خالی بگذارید اگر نیاز نیست): " proxy_url </dev/tty || true
+  read -r -p "HTTP/SOCKS5 proxy URL (optional, e.g. socks5://127.0.0.1:1080, Enter to skip): " proxy_url </dev/tty || true
   local curl_proxy_args=()
   if [[ -n "${proxy_url:-}" ]]; then
     curl_proxy_args=(--proxy "${proxy_url}")
@@ -138,28 +138,28 @@ collect_telegram_prerequisites() {
 
   local bot_token=""
   while true; do
-    read -r -p "توکن بات تلگرام (BOT_TOKEN): " bot_token </dev/tty
+    read -r -p "Telegram Bot Token (BOT_TOKEN): " bot_token </dev/tty
     if [[ "${bot_token}" =~ ^[0-9]{7,12}:[A-Za-z0-9_-]{30,60}$ ]]; then
-      info "در حال اعتبارسنجی توکن با API تلگرام..."
+      info "Verifying token against Telegram Bot API (getMe)..."
       local verify_json
       verify_json=$(curl -fsSL --max-time 12 "${curl_proxy_args[@]}" "https://api.telegram.org/bot${bot_token}/getMe" 2>/dev/null || true)
       if echo "${verify_json}" | grep -q '"ok":true'; then
         local bot_username
         bot_username=$(echo "${verify_json}" | jq -r '.result.username // "stardown_bot"')
-        ok "توکن تأیید شد! نام کاربری بات: @${bot_username}"
+        ok "Token verified! Bot username: @${bot_username}"
         break
       else
-        warn "امکان تأیید آنلاین توکن نبود (ممکن است سرور نیاز به پروکسی داشته باشد). ادامه با این توکن؟ (y/n)"
+        warn "Could not verify token online (network may require a proxy). Continue anyway? (y/n)"
         read -r -p "> " keep_tok </dev/tty
         [[ "${keep_tok}" =~ ^[Yy]$ ]] && break
       fi
     else
-      err "فرمت توکن نادرست است! نمونه معتبر: 1234567890:AAHxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      err "Invalid token format. Expected format: 1234567890:AAHxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
     fi
   done
 
-  read -r -p "آیدی عددی ادمین‌ها (با کاما جدا کنید، مثلاً 123456789): " admin_ids </dev/tty || true
-  read -r -p "کانال عضویت اجباری (اختیاری، مثلاً @mychannel - خالی بگذارید اگر نمی‌خواهید): " force_channel </dev/tty || true
+  read -r -p "Admin numeric Telegram IDs (comma-separated, e.g. 123456789): " admin_ids </dev/tty || true
+  read -r -p "Force-join channel username (optional, e.g. @mychannel, Enter to skip): " force_channel </dev/tty || true
 
   local api_mode="standard"
   local local_api_url=""
@@ -167,13 +167,13 @@ collect_telegram_prerequisites() {
   local tg_api_hash=""
   local max_file_mb="50"
 
-  read -r -p "آیا می‌خواهید حالت فایل تا ۲ گیگابایت (Local Bot API) را فعال کنید؟ (y/N): " enable_local </dev/tty || true
+  read -r -p "Enable 2GB upload mode via Local Telegram Bot API? (y/N): " enable_local </dev/tty || true
   if [[ "${enable_local:-n}" =~ ^[Yy]$ ]]; then
     api_mode="local_api"
     max_file_mb="2000"
-    read -r -p "TELEGRAM_API_ID (از my.telegram.org): " tg_api_id </dev/tty || true
-    read -r -p "TELEGRAM_API_HASH (از my.telegram.org): " tg_api_hash </dev/tty || true
-    read -r -p "آدرس سرور Local Bot API [http://127.0.0.1:8081/bot]: " local_api_url </dev/tty || true
+    read -r -p "TELEGRAM_API_ID (from my.telegram.org): " tg_api_id </dev/tty || true
+    read -r -p "TELEGRAM_API_HASH (from my.telegram.org): " tg_api_hash </dev/tty || true
+    read -r -p "Local Bot API URL [http://127.0.0.1:8081/bot]: " local_api_url </dev/tty || true
     [[ -z "${local_api_url}" ]] && local_api_url="http://127.0.0.1:8081/bot"
   fi
 
@@ -203,12 +203,12 @@ GITHUB_BRANCH=${REPO_BRANCH}
 EOF
 
   chmod 600 "${INSTALL_DIR}/.env"
-  ok "فایل پیکربندی ${INSTALL_DIR}/.env با دسترسی امن (600) ساخته شد."
+  ok "Created secure configuration file ${INSTALL_DIR}/.env (chmod 600)."
 }
 
 create_systemd_service_and_cli() {
   echo ""
-  info "گام ۴ از ۴ — ساخت سرویس systemd و دستور مدیریتی stardown"
+  info "Step 4/4 - Configuring systemd service & Stardown CLI"
 
   cat > "${SERVICE_FILE}" <<EOF
 [Unit]
@@ -233,12 +233,12 @@ EOF
   if command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload
     systemctl enable --now stardown.service
-    ok "سرویس stardown.service فعال و اجرا شد."
+    ok "systemd service stardown.service enabled and running."
   else
-    warn "systemd روی این سیستم موجود نیست؛ می‌توانید بات را دستی با دستور 'stardown run' اجرا کنید."
+    warn "systemd not detected; start the bot manually using: stardown run"
   fi
 
-  # Weekly auto-update timer for yt-dlp
+  # Daily auto-update job for yt-dlp
   if [[ "true" == "true" ]] && [[ -d /etc/cron.daily ]]; then
     cat > /etc/cron.daily/stardown-ytdlp-update <<'CRONEOF'
 #!/usr/bin/env bash
@@ -246,17 +246,17 @@ EOF
 systemctl restart stardown.service >/dev/null 2>&1 || true
 CRONEOF
     chmod +x /etc/cron.daily/stardown-ytdlp-update
-    ok "آپدیت خودکار روزانه yt-dlp تنظیم شد."
+    ok "Scheduled daily yt-dlp auto-updater in /etc/cron.daily/stardown-ytdlp-update."
   fi
 
   # Install global CLI manager: /usr/local/bin/stardown
   if [[ -f "${INSTALL_DIR}/stardown-cli.sh" ]]; then
     install -m 755 "${INSTALL_DIR}/stardown-cli.sh" "${CLI_BIN}"
   else
-    err "فایل stardown-cli.sh در مخزن یافت نشد."
+    err "stardown-cli.sh was not found in ${INSTALL_DIR}."
     exit 1
   fi
-  ok "ابزار خط فرمان حرفه‌ای 'stardown' در ${CLI_BIN} نصب شد."
+  ok "Installed Stardown CLI at ${CLI_BIN}."
 }
 
 main() {
@@ -269,13 +269,13 @@ main() {
   create_systemd_service_and_cli
 
   echo ""
-  echo -e "${GREEN}${BOLD}نصب بات Stardown با موفقیت کامل شد!${NC}"
-  echo "  منوی تعاملی CLI:       stardown"
-  echo "  بررسی سلامت کامل:      stardown doctor"
-  echo "  تست دانلود لینک:       stardown test <URL>"
-  echo "  مشاهده وضعیت و لاگ:    stardown status | stardown logs"
-  echo "  مدیریت پروکسی و کوکی:  stardown proxy | stardown cookies"
-  echo "  بروزرسانی و پشتیبان:   stardown update | stardown backup"
+  echo -e "${GREEN}${BOLD}Stardown installation completed successfully!${NC}"
+  echo "  Interactive CLI menu :  stardown"
+  echo "  Health diagnostics   :  stardown doctor"
+  echo "  Test any URL         :  stardown test <URL>"
+  echo "  Service & logs       :  stardown status | stardown logs"
+  echo "  Proxy & cookies      :  stardown proxy | stardown cookies"
+  echo "  Update & backup      :  stardown update | stardown backup"
 }
 
 main "$@"

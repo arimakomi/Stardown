@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Stardown CLI — Interactive & Scriptable Server Manager for Stardown Bot
+# Stardown CLI - Interactive & Scriptable Server Manager for Stardown Bot
 # Repository: https://github.com/arimakomi/Stardown
 # Engine:     https://github.com/yt-dlp/yt-dlp
 # ==============================================================================
@@ -33,7 +33,7 @@ require_root_if_needed() {
     if command -v sudo >/dev/null 2>&1; then
       exec sudo -E "$0" "$@"
     else
-      err "این دستور نیاز به دسترسی root یا sudo دارد."
+      err "This command requires root privileges or sudo."
       exit 1
     fi
   fi
@@ -65,40 +65,40 @@ set_env_val() {
 restart_service_quiet() {
   if command -v systemctl >/dev/null 2>&1 && systemctl list-unit-files | grep -q "^${SERVICE_NAME}"; then
     systemctl restart "${SERVICE_NAME}"
-    ok "سرویس ${SERVICE_NAME} مجدداً راه‌اندازی شد."
+    ok "Service ${SERVICE_NAME} restarted."
   else
-    warn "systemd فعال نیست؛ در صورت اجرای دستی، بات را دوباره اجرا کنید."
+    warn "systemd is not active; restart the bot manually if running in foreground."
   fi
 }
 
 cmd_help() {
-  echo -e "${CYAN}${BOLD}Stardown CLI${NC} — مدیریت کامل بات دانلودر تلگرام (yt-dlp)"
+  echo -e "${CYAN}${BOLD}Stardown CLI${NC} - Telegram yt-dlp Bot Server Manager"
   echo ""
-  echo -e "${BOLD}استفاده:${NC} stardown <command> [options]"
+  echo -e "${BOLD}Usage:${NC} stardown <command> [options]"
   echo ""
-  echo -e "${BOLD}مدیریت سرویس:${NC}"
-  echo "  menu                       باز کردن منوی تعاملی مدیریت (پیش‌فرض بدون آرگومان)"
-  echo "  start | stop | restart     شروع، توقف یا راه‌اندازی مجدد سرویس بات"
-  echo "  status                     نمایش وضعیت سرویس و مصرف منابع"
-  echo "  logs [N|errors]            نمایش زنده لاگ‌ها (مثلاً: stardown logs 120 یا stardown logs errors)"
-  echo "  run                        اجرای مستقیم بات در پیش‌زمینه برای دیباگ"
+  echo -e "${BOLD}Service Control:${NC}"
+  echo "  menu                                Open interactive management menu (default on TTY)"
+  echo "  start | stop | restart              Start, stop, or restart stardown.service"
+  echo "  status                              Show systemd service status and memory usage"
+  echo "  logs [N|errors]                     Follow live logs (e.g. stardown logs 120 | stardown logs errors)"
+  echo "  run                                 Run bot in foreground for direct debugging"
   echo ""
-  echo -e "${BOLD}عیب‌یابی و تست:${NC}"
-  echo "  doctor                     بررسی ۸ موردی سلامت سرویس، yt-dlp، FFmpeg، دیسک و API تلگرام"
-  echo "  test <URL>                 تست استخراج لینک با yt-dlp و پروکسی/کوکی فعلی Stardown"
-  echo "  version                    نمایش نسخه Stardown، پایتون، yt-dlp و FFmpeg"
+  echo -e "${BOLD}Diagnostics & Testing:${NC}"
+  echo "  doctor                              Run 8-point health check (service, yt-dlp, FFmpeg, disk, Telegram API)"
+  echo "  test <URL>                          Test URL extraction using Stardown yt-dlp, proxy, and cookies"
+  echo "  version                             Show Stardown commit, Python, yt-dlp, and FFmpeg versions"
   echo ""
-  echo -e "${BOLD}پیکربندی سریع:${NC}"
-  echo "  config                     ویرایش فایل .env و ری‌استارت خودکار"
-  echo "  set-token                  تغییر و اعتبارسنجی آنلاین توکن بات تلگرام"
-  echo "  proxy [url|off|show]       تنظیم، نمایش یا غیرفعال کردن پروکسی HTTP/SOCKS5"
-  echo "  cookies [status|import|edit|clear]  مدیریت فایل cookies.txt (اینستاگرام/یوتیوب)"
+  echo -e "${BOLD}Configuration:${NC}"
+  echo '  config                              Edit .env in $EDITOR and restart service'
+  echo "  set-token                           Update BOT_TOKEN with live Telegram getMe verification"
+  echo "  proxy [url|off|show]                Show, set, or disable HTTP/SOCKS5 proxy"
+  echo "  cookies [status|import|edit|clear]  Manage cookies.txt for Instagram/YouTube"
   echo ""
-  echo -e "${BOLD}نگهداری و بروزرسانی:${NC}"
-  echo "  update [all|bot|ytdlp]     بروزرسانی مخزن گیت‌هاب، CLI و آخرین نسخه yt-dlp"
-  echo "  backup [dir]               پشتیبان‌گیری رمزنگاری-سطح فایل (chmod 600) از .env و cookies.txt"
-  echo "  clean                      پاک‌سازی فایل‌های موقت دانلود و آزادسازی فضا"
-  echo "  uninstall [--yes]          حذف کامل Stardown، سرویس systemd و فایل‌ها"
+  echo -e "${BOLD}Maintenance:${NC}"
+  echo "  update [all|bot|ytdlp]              Update GitHub repo, CLI binary, and latest yt-dlp"
+  echo "  backup [dir]                        Create secure (chmod 600) tar.gz backup of .env & cookies.txt"
+  echo "  clean                               Purge temporary download files and reclaim disk space"
+  echo "  uninstall [--yes]                   Completely remove Stardown, systemd unit, and CLI"
 }
 
 cmd_version() {
@@ -132,36 +132,36 @@ cmd_doctor() {
   # 1. systemd service
   if command -v systemctl >/dev/null 2>&1; then
     if systemctl is-active --quiet "${SERVICE_NAME}"; then
-      ok "سرویس ${SERVICE_NAME} فعال و در حال اجرا است."
+      ok "Service ${SERVICE_NAME} is active (running)."
     else
-      warn "سرویس ${SERVICE_NAME} متوقف است (برای شروع: stardown start)."
+      warn "Service ${SERVICE_NAME} is not running (run: stardown start)."
       issues=$((issues + 1))
     fi
   else
-    warn "systemd روی این سیستم نصب نیست."
+    warn "systemd is not installed on this host."
   fi
 
   # 2. Python virtualenv
   if [[ -x "${VENV_DIR}/bin/python" ]]; then
-    ok "محیط پایتون سالم است ($("${VENV_DIR}/bin/python" --version 2>&1))."
+    ok "Python virtualenv healthy ($("${VENV_DIR}/bin/python" --version 2>&1))."
   else
-    err "محیط پایتون در ${VENV_DIR} یافت نشد."
+    err "Python virtualenv missing at ${VENV_DIR}."
     issues=$((issues + 1))
   fi
 
   # 3. yt-dlp
   if [[ -x "${VENV_DIR}/bin/yt-dlp" ]]; then
-    ok "موتور yt-dlp آماده است (نسخه $("${VENV_DIR}/bin/yt-dlp" --version))."
+    ok "yt-dlp binary ready (version $("${VENV_DIR}/bin/yt-dlp" --version))."
   else
-    err "باینری yt-dlp یافت نشد (اجرا کنید: stardown update ytdlp)."
+    err "yt-dlp binary missing (run: stardown update ytdlp)."
     issues=$((issues + 1))
   fi
 
   # 4. FFmpeg
   if command -v ffmpeg >/dev/null 2>&1; then
-    ok "FFmpeg نصب است ($(ffmpeg -version | head -n 1 | awk '{print $3}'))."
+    ok "FFmpeg installed ($(ffmpeg -version | head -n 1 | awk '{print $3}'))."
   else
-    err "FFmpeg نصب نیست؛ ادغام صدا/تصویر 1080p و استخراج MP3 کار نخواهد کرد."
+    err "FFmpeg not found; 1080p muxing and MP3 extraction will fail."
     issues=$((issues + 1))
   fi
 
@@ -170,12 +170,12 @@ cmd_doctor() {
     local perms
     perms="$(stat -c '%a' "${ENV_FILE}" 2>/dev/null || stat -f '%Lp' "${ENV_FILE}" 2>/dev/null || echo 'unknown')"
     if [[ "${perms}" == "600" ]]; then
-      ok "فایل .env موجود است و دسترسی امن (600) دارد."
+      ok ".env file exists with secure permissions (600)."
     else
-      warn "دسترسی فایل .env برابر ${perms} است؛ توصیه می‌شود chmod 600 ${ENV_FILE} اجرا شود."
+      warn ".env permissions are ${perms}; recommended: chmod 600 ${ENV_FILE}."
     fi
   else
-    err "فایل .env وجود ندارد."
+    err ".env file is missing."
     issues=$((issues + 1))
   fi
 
@@ -183,23 +183,23 @@ cmd_doctor() {
   if [[ -f "${COOKIES_FILE}" ]] && [[ -s "${COOKIES_FILE}" ]]; then
     local cookie_lines
     cookie_lines="$(grep -cvE '^(#|$)' "${COOKIES_FILE}" || true)"
-    ok "فایل cookies.txt فعال است (${cookie_lines} ورودی کوکی)."
+    ok "cookies.txt active (${cookie_lines} entries)."
   else
-    info "فایل cookies.txt خالی است (اختیاری؛ برای استوری اینستاگرام و محدودیت یوتیوب مفید است)."
+    info "cookies.txt is empty (optional; useful for Instagram Stories & YouTube anti-bot)."
   fi
 
   # 7. Disk space
   mkdir -p "${DOWNLOAD_DIR}"
   local free_human
-  free_human="$(df -h "${DOWNLOAD_DIR}" | awk 'NR==2 {print $4 " آزاد از " $2 " (" $5 " مصرف شده)"}')"
-  ok "فضای دیسک مسیر دانلود: ${free_human}"
+  free_human="$(df -h "${DOWNLOAD_DIR}" | awk 'NR==2 {print $4 " free of " $2 " (" $5 " used)"}')"
+  ok "Download storage: ${free_human}"
 
   # 8. Telegram API getMe check
   local token proxy
   token="$(get_env_val BOT_TOKEN)"
   proxy="$(get_env_val PROXY_URL)"
   if [[ -z "${token}" ]]; then
-    err "مقدار BOT_TOKEN در .env خالی است (اجرا کنید: stardown set-token)."
+    err "BOT_TOKEN is empty in .env (run: stardown set-token)."
     issues=$((issues + 1))
   else
     local curl_args=(-fsSL --max-time 10)
@@ -209,18 +209,18 @@ cmd_doctor() {
     if echo "${resp}" | grep -q '"ok":true'; then
       local uname
       uname="$(echo "${resp}" | jq -r '.result.username // "stardown_bot"' 2>/dev/null || echo 'verified')"
-      ok "اتصال به Telegram API برقرار است (@${uname})${proxy:+ از طریق پروکسی}."
+      ok "Telegram Bot API reachable (@${uname})${proxy:+ via proxy}."
     else
-      err "اتصال به api.telegram.org ناموفق بود! اگر سرور محدود است پروکسی تنظیم کنید: stardown proxy socks5://..."
+      err "Cannot reach api.telegram.org! Configure a proxy if needed: stardown proxy socks5://..."
       issues=$((issues + 1))
     fi
   fi
 
   echo ""
   if [[ "${issues}" -eq 0 ]]; then
-    echo -e "${GREEN}${BOLD}نتیجه: تمام بررسی‌های Stardown با موفقیت پاس شد (0 خطا).${NC}"
+    echo -e "${GREEN}${BOLD}Result: All Stardown checks passed (0 issues).${NC}"
   else
-    echo -e "${YELLOW}${BOLD}نتیجه: ${issues} مورد نیاز به بررسی دارد.${NC}"
+    echo -e "${YELLOW}${BOLD}Result: ${issues} issue(s) need attention.${NC}"
     return 1
   fi
 }
@@ -228,11 +228,11 @@ cmd_doctor() {
 cmd_test() {
   local url="${1:-}"
   if [[ -z "${url}" ]]; then
-    err "لطفاً یک لینک وارد کنید. نمونه: stardown test https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    err "Please provide a URL. Example: stardown test https://www.youtube.com/watch?v=dQw4w9WgXcQ"
     exit 1
   fi
   if [[ ! -x "${VENV_DIR}/bin/yt-dlp" ]]; then
-    err "yt-dlp نصب نیست."
+    err "yt-dlp is not installed."
     exit 1
   fi
 
@@ -242,17 +242,17 @@ cmd_test() {
   [[ -n "${proxy}" ]] && args+=(--proxy "${proxy}")
   [[ -f "${COOKIES_FILE}" && -s "${COOKIES_FILE}" ]] && args+=(--cookies "${COOKIES_FILE}")
 
-  info "در حال تست استخراج لینک با yt-dlp و تنظیمات فعلی Stardown..."
+  info "Probing URL with Stardown yt-dlp, proxy, and cookies..."
   "${VENV_DIR}/bin/yt-dlp" "${args[@]}" "${url}"
-  ok "تست لینک با موفقیت انجام شد."
+  ok "URL probe succeeded."
 }
 
 cmd_set_token() {
   require_root_if_needed "set-token"
   local new_token=""
-  read -r -p "توکن جدید بات تلگرام (BOT_TOKEN): " new_token
+  read -r -p "New Telegram Bot Token (BOT_TOKEN): " new_token
   if [[ ! "${new_token}" =~ ^[0-9]{7,12}:[A-Za-z0-9_-]{30,60}$ ]]; then
-    err "فرمت توکن نامعتبر است."
+    err "Invalid token format."
     exit 1
   fi
 
@@ -262,13 +262,13 @@ cmd_set_token() {
   local resp
   resp="$(curl "${curl_args[@]}" "https://api.telegram.org/bot${new_token}/getMe" 2>/dev/null || true)"
   if echo "${resp}" | grep -q '"ok":true'; then
-    ok "توکن تأیید شد (@$(echo "${resp}" | jq -r '.result.username // "bot"' 2>/dev/null || echo 'bot'))."
+    ok "Token verified (@$(echo "${resp}" | jq -r '.result.username // "bot"' 2>/dev/null || echo 'bot'))."
   else
-    warn "تأیید آنلاین ناموفق بود؛ توکن ذخیره می‌شود اما اتصال/پروکسی را با stardown doctor بررسی کنید."
+    warn "Online verification failed; saving token anyway. Check connectivity with: stardown doctor"
   fi
 
   set_env_val "BOT_TOKEN" "${new_token}"
-  ok "BOT_TOKEN در ${ENV_FILE} ذخیره شد."
+  ok "Saved BOT_TOKEN to ${ENV_FILE}."
   restart_service_quiet
 }
 
@@ -279,25 +279,25 @@ cmd_proxy() {
       local current
       current="$(get_env_val PROXY_URL)"
       if [[ -n "${current}" ]]; then
-        info "پروکسی فعلی: ${current}"
+        info "Current proxy: ${current}"
       else
-        info "پروکسی در حال حاضر غیرفعال است."
+        info "Proxy is currently disabled."
       fi
       ;;
     off|disable|clear)
       require_root_if_needed "proxy" "off"
       set_env_val "PROXY_URL" ""
-      ok "پروکسی غیرفعال شد."
+      ok "Proxy disabled."
       restart_service_quiet
       ;;
     http://*|https://*|socks5://*|socks5h://*)
       require_root_if_needed "proxy" "${action}"
       set_env_val "PROXY_URL" "${action}"
-      ok "پروکسی روی ${action} تنظیم شد."
+      ok "Proxy set to ${action}."
       restart_service_quiet
       ;;
     *)
-      err "فرمت نامعتبر. نمونه‌ها: stardown proxy socks5://127.0.0.1:1080 | stardown proxy off | stardown proxy show"
+      err "Invalid proxy argument. Examples: stardown proxy socks5://127.0.0.1:1080 | stardown proxy off | stardown proxy show"
       exit 1
       ;;
   esac
@@ -314,36 +314,36 @@ cmd_cookies() {
         local count size
         count="$(grep -cvE '^(#|$)' "${COOKIES_FILE}" || true)"
         size="$(du -h "${COOKIES_FILE}" | awk '{print $1}')"
-        ok "cookies.txt فعال است: ${count} ردیف (${size}) — مسیر: ${COOKIES_FILE}"
+        ok "cookies.txt active: ${count} entries (${size}) at ${COOKIES_FILE}"
       else
-        info "فایل cookies.txt خالی است. برای وارد کردن: stardown cookies import /path/to/cookies.txt"
+        info "cookies.txt is empty. Import one with: stardown cookies import /path/to/cookies.txt"
       fi
       ;;
     import)
       require_root_if_needed "cookies" "import" "${2:-}"
       local src="${2:-}"
       if [[ -z "${src}" || ! -f "${src}" ]]; then
-        err "فایل مبدا یافت نشد. نمونه: stardown cookies import ~/cookies.txt"
+        err "Source file not found. Example: stardown cookies import ~/cookies.txt"
         exit 1
       fi
       install -m 600 "${src}" "${COOKIES_FILE}"
-      ok "فایل کوکی با موفقیت به ${COOKIES_FILE} منتقل شد (chmod 600)."
+      ok "Imported cookies into ${COOKIES_FILE} (chmod 600)."
       restart_service_quiet
       ;;
     clear)
       require_root_if_needed "cookies" "clear"
       : > "${COOKIES_FILE}"
       chmod 600 "${COOKIES_FILE}"
-      ok "فایل cookies.txt پاک‌سازی شد."
+      ok "Cleared cookies.txt."
       ;;
     edit)
       require_root_if_needed "cookies" "edit"
       ${EDITOR:-nano} "${COOKIES_FILE}"
       chmod 600 "${COOKIES_FILE}"
-      ok "تغییرات cookies.txt ذخیره شد."
+      ok "Saved cookies.txt."
       ;;
     *)
-      err "زیرفرمان نامعتبر. استفاده: stardown cookies {status|import <file>|edit|clear}"
+      err "Unknown subcommand. Usage: stardown cookies {status|import <file>|edit|clear}"
       exit 1
       ;;
   esac
@@ -356,21 +356,21 @@ cmd_update() {
   [[ -x "${VENV_DIR}/bin/yt-dlp" ]] && old_ytdlp="$("${VENV_DIR}/bin/yt-dlp" --version 2>/dev/null || echo 'unknown')"
 
   if [[ "${target}" == "all" || "${target}" == "bot" ]]; then
-    info "در حال دریافت آخرین نسخه Stardown از گیت‌هاب..."
+    info "Pulling latest Stardown updates from GitHub..."
     git -C "${INSTALL_DIR}" pull --ff-only
     "${VENV_DIR}/bin/pip" install --upgrade -r "${INSTALL_DIR}/requirements.txt" --quiet
     if [[ -f "${INSTALL_DIR}/stardown-cli.sh" ]]; then
       install -m 755 "${INSTALL_DIR}/stardown-cli.sh" "${CLI_BIN}"
     fi
-    ok "سورس Stardown و ابزار CLI بروزرسانی شدند."
+    ok "Updated Stardown source and CLI binary."
   fi
 
   if [[ "${target}" == "all" || "${target}" == "ytdlp" ]]; then
-    info "در حال بروزرسانی yt-dlp از https://github.com/yt-dlp/yt-dlp ..."
+    info "Upgrading yt-dlp from https://github.com/yt-dlp/yt-dlp ..."
     "${VENV_DIR}/bin/pip" install --upgrade "git+https://github.com/yt-dlp/yt-dlp.git" --quiet || \
       "${VENV_DIR}/bin/pip" install --upgrade yt-dlp --quiet
     local new_ytdlp="$("${VENV_DIR}/bin/yt-dlp" --version 2>/dev/null || echo 'latest')"
-    ok "yt-dlp بروزرسانی شد: ${old_ytdlp} -> ${new_ytdlp}"
+    ok "yt-dlp updated: ${old_ytdlp} -> ${new_ytdlp}"
   fi
 
   restart_service_quiet
@@ -389,13 +389,13 @@ cmd_backup() {
   [[ -f "${COOKIES_FILE}" ]] && items+=("data/cookies.txt")
 
   if [[ "${#items[@]}" -eq 0 ]]; then
-    warn "فایلی برای پشتیبان‌گیری یافت نشد."
+    warn "No configuration files found to back up."
     exit 1
   fi
 
   tar -czf "${archive}" -C "${INSTALL_DIR}" "${items[@]}"
   chmod 600 "${archive}"
-  ok "نسخه پشتیبان امن (chmod 600) ساخته شد: ${archive}"
+  ok "Created secure backup (chmod 600): ${archive}"
 }
 
 cmd_clean() {
@@ -404,7 +404,7 @@ cmd_clean() {
   local before
   before="$(du -sh "${DOWNLOAD_DIR}" | awk '{print $1}')"
   rm -rf "${DOWNLOAD_DIR:?}"/*
-  ok "پوشه موقت دانلودها پاک‌سازی شد (حجم آزادشده: ${before})."
+  ok "Cleaned temporary downloads directory (reclaimed: ${before})."
 }
 
 cmd_logs() {
@@ -419,47 +419,47 @@ cmd_logs() {
 cmd_uninstall() {
   require_root_if_needed "uninstall" "${1:-}"
   if [[ "${1:-}" != "--yes" ]]; then
-    warn "این عملیات سرویس stardown.service، ابزار CLI و کل پوشه ${INSTALL_DIR} را حذف می‌کند."
-    read -r -p "آیا مطمئن هستید؟ برای تأیید عبارت YES را بنویسید: " confirm
-    [[ "${confirm}" == "YES" ]] || { info "عملیات حذف لغو شد."; exit 0; }
+    warn "This will remove stardown.service, the stardown CLI, and all files in ${INSTALL_DIR}."
+    read -r -p "Type YES to confirm full uninstall: " confirm
+    [[ "${confirm}" == "YES" ]] || { info "Uninstall canceled."; exit 0; }
   fi
   systemctl disable --now "${SERVICE_NAME}" >/dev/null 2>&1 || true
   rm -f "/etc/systemd/system/${SERVICE_NAME}" /etc/cron.daily/stardown-ytdlp-update "${CLI_BIN}"
   systemctl daemon-reload >/dev/null 2>&1 || true
   rm -rf "${INSTALL_DIR}"
-  ok "Stardown به‌طور کامل از سیستم حذف شد."
+  ok "Stardown has been completely uninstalled."
 }
 
 cmd_menu() {
   while true; do
     echo ""
-    echo -e "${CYAN}${BOLD}┌────────────────────────────────────────────────────┐${NC}"
-    echo -e "${CYAN}${BOLD}│          Stardown CLI — پنل مدیریت سرور            │${NC}"
-    echo -e "${CYAN}${BOLD}└────────────────────────────────────────────────────┘${NC}"
-    echo "  1) وضعیت سرویس (status)         7) تغییر توکن بات (set-token)"
-    echo "  2) بررسی سلامت کامل (doctor)    8) تنظیم/حذف پروکسی (proxy)"
-    echo "  3) مشاهده زنده لاگ‌ها (logs)     9) وضعیت کوکی‌ها (cookies)"
-    echo "  4) تست دانلود لینک (test)       10) پشتیبان‌گیری (backup)"
-    echo "  5) راه‌اندازی مجدد (restart)    11) پاک‌سازی دانلودها (clean)"
-    echo "  6) آپدیت بات و yt-dlp (update)  12) نمایش نسخه‌ها (version)"
-    echo "  0) خروج"
+    echo -e "${CYAN}${BOLD}+------------------------------------------------------+ ${NC}"
+    echo -e "${CYAN}${BOLD}|          Stardown CLI - Server Control Menu          | ${NC}"
+    echo -e "${CYAN}${BOLD}+------------------------------------------------------+ ${NC}"
+    echo "  1) Service status (status)       7) Update bot token (set-token)"
+    echo "  2) Health check (doctor)         8) Configure proxy (proxy)"
+    echo "  3) Live service logs (logs)      9) Cookies status (cookies)"
+    echo "  4) Test URL extraction (test)   10) Backup config (backup)"
+    echo "  5) Restart service (restart)    11) Clean temp files (clean)"
+    echo "  6) Update bot & yt-dlp (update) 12) Show versions (version)"
+    echo "  0) Exit"
     echo ""
-    read -r -p "شماره گزینه را وارد کنید [0-12]: " choice || break
+    read -r -p "Select an option [0-12]: " choice || break
     case "${choice}" in
       1) systemctl status "${SERVICE_NAME}" --no-pager || true ;;
       2) cmd_doctor || true ;;
       3) cmd_logs 80 ;;
-      4) read -r -p "لینک تست را وارد کنید: " test_url && cmd_test "${test_url}" || true ;;
+      4) read -r -p "Enter URL to test: " test_url && cmd_test "${test_url}" || true ;;
       5) require_root_if_needed "restart"; restart_service_quiet ;;
       6) cmd_update all ;;
       7) cmd_set_token ;;
-      8) read -r -p "آدرس پروکسی (یا off برای حذف): " p && cmd_proxy "${p}" || true ;;
+      8) read -r -p "Proxy URL (or 'off' to disable): " p && cmd_proxy "${p}" || true ;;
       9) cmd_cookies status ;;
       10) cmd_backup ;;
       11) cmd_clean ;;
       12) cmd_version ;;
       0) break ;;
-      *) warn "گزینه نامعتبر است." ;;
+      *) warn "Invalid selection." ;;
     esac
   done
 }
@@ -478,8 +478,8 @@ main() {
 
   case "${cmd}" in
     menu)                cmd_menu ;;
-    start)               require_root_if_needed "start"; systemctl start "${SERVICE_NAME}" && ok "Stardown شروع به کار کرد." ;;
-    stop)                require_root_if_needed "stop"; systemctl stop "${SERVICE_NAME}" && ok "Stardown متوقف شد." ;;
+    start)               require_root_if_needed "start"; systemctl start "${SERVICE_NAME}" && ok "Stardown started." ;;
+    stop)                require_root_if_needed "stop"; systemctl stop "${SERVICE_NAME}" && ok "Stardown stopped." ;;
     restart)             require_root_if_needed "restart"; restart_service_quiet ;;
     status)              systemctl status "${SERVICE_NAME}" --no-pager ;;
     logs)                cmd_logs "${1:-80}" ;;
@@ -497,7 +497,7 @@ main() {
     uninstall)           cmd_uninstall "${1:-}" ;;
     help|-h|--help)      cmd_help ;;
     *)
-      err "دستور ناشناخته: ${cmd}"
+      err "Unknown command: ${cmd}"
       cmd_help
       exit 1
       ;;
