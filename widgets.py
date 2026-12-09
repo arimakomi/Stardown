@@ -612,8 +612,8 @@ class WidgetMessenger:
                 except RetryAfter as exc:
                     wait_s = float(exc.retry_after)
                     self._chat_cooldown_until[handle.chat_id] = time.monotonic() + wait_s + 0.5
-                    if force and attempt == 0 and wait_s <= 4.0:
-                        await asyncio.sleep(wait_s + 0.2)
+                    if force and attempt == 0 and wait_s <= 2.0:
+                        await asyncio.sleep(wait_s + 0.15)
                         continue
                     return
                 except TelegramError as exc:
@@ -634,8 +634,8 @@ class WidgetMessenger:
             except RetryAfter as exc:
                 wait_s = float(exc.retry_after)
                 self._chat_cooldown_until[handle.chat_id] = time.monotonic() + wait_s + 0.5
-                if force and attempt == 0 and wait_s <= 4.0:
-                    await asyncio.sleep(wait_s + 0.2)
+                if force and attempt == 0 and wait_s <= 2.0:
+                    await asyncio.sleep(wait_s + 0.15)
                     continue
                 return
             except TelegramError as exc:

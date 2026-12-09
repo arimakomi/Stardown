@@ -110,6 +110,7 @@ test('generateStardownRepository produces complete repo reflecting yt-dlp and co
   const compose = byPath.get('docker-compose.yml');
   assert.ok(compose);
   assert.match(compose.content, /telegram-bot-api/);
+  assert.match(compose.content, /\.\/downloads:\/app\/downloads:ro/);
 
   const envExample = byPath.get('.env.example');
   assert.ok(envExample);
@@ -275,6 +276,12 @@ test('workspace root contains ready-to-push Stardown files for arimakomi/Stardow
   assert.match(botContent, /PROBE_WIDGET_HTML/);
   assert.match(botContent, /render_probe_fallback_html/);
   assert.match(botContent, /_upload_heartbeat/);
+  assert.match(botContent, /_curl_upload_media/);
+  assert.match(botContent, /--tcp-nodelay/);
+  assert.match(botContent, /--noproxy/);
+  assert.match(botContent, /media_write_timeout\(600\)/);
+  assert.match(botContent, /upload_ui_task/);
+  assert.match(botContent, /_local_uri_ok/);
   assert.match(botContent, /_get_bot_mention/);
   assert.match(botContent, /except \(TimedOut, TimeoutError\):/);
   assert.match(botContent, /"read_timeout": 600/);
@@ -520,6 +527,41 @@ assert stardown_bot.extract_first_url(fake_msg_bare) == "https://instagram.com/r
 fake_ent_link = types.SimpleNamespace(type="text_link", url="https://youtu.be/dQw4w9WgXcQ")
 fake_msg_link = types.SimpleNamespace(text="اینجا کلیک کن", caption=None, entities=[fake_ent_link], caption_entities=None)
 assert stardown_bot.extract_first_url(fake_msg_link) == "https://youtu.be/dQw4w9WgXcQ"
+
+# Verify localhost normalization to 127.0.0.1 avoids IPv6 ::1 stalls
+assert stardown_bot.StardownBot._normalize_local_api_urls("http://localhost:8081") == (
+    "http://127.0.0.1:8081/bot",
+    "http://127.0.0.1:8081/file/bot",
+)
+
+# Verify Tier 1 zero-copy Path handoff in local_api mode and auto-fallback when container lacks mount
+import asyncio as _aio
+_tmp_up = pathlib.Path(tempfile.mkdtemp(prefix="stardown-up-"))
+_tmp_vid = _tmp_up / "clip.mp4"
+_tmp_vid.write_bytes(b"mp4bytes")
+_fake_res = types.SimpleNamespace(
+    file_path=_tmp_vid, work_dir=_tmp_up, is_audio=False,
+    title="t", uploader="u", duration=10, width=1280, height=720,
+)
+_seen_videos = []
+class _FakeBot:
+    async def send_video(self, video, **kw):
+        _seen_videos.append(video)
+        if isinstance(video, pathlib.Path):
+            raise tg_err.BadRequest("Wrong file identifier/HTTP URL specified")
+
+b._local_api_active = True
+b._local_api_base = "http://127.0.0.1:8081/bot"
+b._local_uri_ok = True
+_curl_called = []
+async def _fake_curl(res, cs, **kw):
+    _curl_called.append(res.file_path)
+    return True
+b._curl_upload_media = _fake_curl
+_aio.run(b._send_media_file(_FakeBot(), _fake_res, {"chat_id": 1, "caption": "hi"}))
+assert len(_seen_videos) == 1 and isinstance(_seen_videos[0], pathlib.Path)
+assert b._local_uri_ok is False and _curl_called == [_tmp_vid]
+downloader.StardownExtractor.cleanup(_tmp_up, _tmp_vid)
 
 # Verify immediate cleanup removes both media file and temp work directory
 tmp_dir = pathlib.Path(tempfile.mkdtemp(prefix="stardown-test-"))

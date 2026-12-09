@@ -216,9 +216,11 @@ collect_telegram_prerequisites() {
     if ! curl -fsS --max-time 3 "\${local_api_url}\${bot_token}/getMe" >/dev/null 2>&1; then
       if command -v docker >/dev/null 2>&1 && [[ -n "\${tg_api_id}" ]] && [[ -n "\${tg_api_hash}" ]]; then
         info "Starting Local Telegram Bot API Docker container on 127.0.0.1:8081..."
+        mkdir -p "\${INSTALL_DIR}/downloads"
         docker rm -f stardown-telegram-api >/dev/null 2>&1 || true
         if docker run -d --name stardown-telegram-api --restart unless-stopped \\
           -p 127.0.0.1:8081:8081 \\
+          -v "\${INSTALL_DIR}/downloads:\${INSTALL_DIR}/downloads:ro" \\
           -e TELEGRAM_API_ID="\${tg_api_id}" \\
           -e TELEGRAM_API_HASH="\${tg_api_hash}" \\
           -e TELEGRAM_LOCAL=1 \\
@@ -815,9 +817,11 @@ cmd_mode() {
 
       if command -v docker >/dev/null 2>&1; then
         info "Starting aiogram/telegram-bot-api Docker container on 127.0.0.1:8081..."
+        mkdir -p "\${INSTALL_DIR}/downloads"
         docker rm -f stardown-telegram-api >/dev/null 2>&1 || true
         docker run -d --name stardown-telegram-api --restart unless-stopped \\
           -p 127.0.0.1:8081:8081 \\
+          -v "\${INSTALL_DIR}/downloads:\${INSTALL_DIR}/downloads:ro" \\
           -e TELEGRAM_API_ID="\${api_id}" \\
           -e TELEGRAM_API_HASH="\${api_hash}" \\
           -e TELEGRAM_LOCAL=1 \\
@@ -2222,6 +2226,7 @@ function generateDockerCompose(config: StardownConfig): string {
       TELEGRAM_LOCAL: "1"
     volumes:
       - telegram_api_data:/var/lib/telegram-bot-api
+      - ./downloads:/app/downloads:ro
     ports:
       - "127.0.0.1:8081:8081"
 `

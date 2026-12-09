@@ -783,7 +783,7 @@ class StardownExtractor:
                 size_text=format_bytes_human(est_total) if est_total > 0 else "—",
                 title=title,
                 platform=platform,
-                detail="اتصال پرسرعت ۱۶ کاناله برقرار شد...",
+                detail="اتصال پرسرعت چندکاناله برقرار شد...",
             )
         )
 

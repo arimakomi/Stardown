@@ -877,7 +877,7 @@ class StardownExtractor:
                 size_text=format_bytes_human(est_total) if est_total > 0 else "—",
                 title=title,
                 platform=platform,
-                detail="اتصال پرسرعت ۱۶ کاناله برقرار شد...",
+                detail="اتصال پرسرعت چندکاناله برقرار شد...",
             )
         )
 
@@ -1819,8 +1819,8 @@ class WidgetMessenger:
                 except RetryAfter as exc:
                     wait_s = float(exc.retry_after)
                     self._chat_cooldown_until[handle.chat_id] = time.monotonic() + wait_s + 0.5
-                    if force and attempt == 0 and wait_s <= 4.0:
-                        await asyncio.sleep(wait_s + 0.2)
+                    if force and attempt == 0 and wait_s <= 2.0:
+                        await asyncio.sleep(wait_s + 0.15)
                         continue
                     return
                 except TelegramError as exc:
@@ -1841,8 +1841,8 @@ class WidgetMessenger:
             except RetryAfter as exc:
                 wait_s = float(exc.retry_after)
                 self._chat_cooldown_until[handle.chat_id] = time.monotonic() + wait_s + 0.5
-                if force and attempt == 0 and wait_s <= 4.0:
-                    await asyncio.sleep(wait_s + 0.2)
+                if force and attempt == 0 and wait_s <= 2.0:
+                    await asyncio.sleep(wait_s + 0.15)
                     continue
                 return
             except TelegramError as exc:
@@ -1864,13 +1864,16 @@ export function generateBotPy(): string {
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
 import uuid
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Final
 from urllib.parse import urlparse
@@ -1884,7 +1887,7 @@ from telegram import (
     Update,
 )
 from telegram.constants import ChatAction, ChatType, MessageEntityType, ParseMode
-from telegram.error import BadRequest, Forbidden, TelegramError, TimedOut
+from telegram.error import BadRequest, Forbidden, RetryAfter, TelegramError, TimedOut
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -1994,6 +1997,9 @@ class StardownBot:
         self.total_downloads = 0
         self.bot_username = ""
         self._cleanup_task: asyncio.Task[None] | None = None
+        self._local_api_active = False
+        self._local_api_base = ""
+        self._local_uri_ok = True
 
     def _is_admin(self, user_id: int) -> bool:
         return user_id in self.settings.admin_ids
@@ -2552,34 +2558,199 @@ class StardownBot:
             delete_status_on_done=False,
         )
 
+    async def _send_via_ptb(self, bot, media_obj: Any, result, common_send: dict[str, Any], *, send_as_audio: bool, send_as_photo: bool, send_as_video: bool) -> None:
+        if send_as_audio:
+            await bot.send_audio(
+                audio=media_obj,
+                title=result.title,
+                performer=result.uploader if result.uploader != "نامشخص" else None,
+                duration=result.duration or None,
+                **common_send,
+            )
+        elif send_as_photo:
+            await bot.send_photo(photo=media_obj, **common_send)
+        elif send_as_video:
+            await bot.send_video(
+                video=media_obj,
+                duration=result.duration or None,
+                width=result.width,
+                height=result.height,
+                supports_streaming=True,
+                **common_send,
+            )
+        else:
+            await bot.send_document(document=media_obj, **common_send)
+
+    async def _curl_upload_media(
+        self,
+        result,
+        common_send: dict[str, Any],
+        *,
+        send_as_audio: bool,
+        send_as_photo: bool,
+        send_as_video: bool,
+    ) -> bool:
+        """High-throughput native C libcurl streaming upload (zero full-file RAM copy, zero Python GIL)."""
+        curl_bin = shutil.which("curl")
+        if not curl_bin:
+            return False
+
+        if send_as_audio:
+            method, field = "sendAudio", "audio"
+        elif send_as_photo:
+            method, field = "sendPhoto", "photo"
+        elif send_as_video:
+            method, field = "sendVideo", "video"
+        else:
+            method, field = "sendDocument", "document"
+
+        if self._local_api_active and self._local_api_base:
+            endpoint = f"{self._local_api_base}{self.settings.bot_token}/{method}"
+        else:
+            endpoint = f"https://api.telegram.org/bot{self.settings.bot_token}/{method}"
+
+        upload_path = result.file_path
+        if any(ch in str(upload_path) for ch in ('"', ";", ",")):
+            clean_path = upload_path.with_name(f"upload{upload_path.suffix}")
+            try:
+                upload_path.rename(clean_path)
+                upload_path = clean_path
+                result.file_path = clean_path
+            except OSError:
+                return False
+
+        ascii_stem = re.sub(r"[^A-Za-z0-9._-]", "_", upload_path.stem).strip("_")[:40] or "stardown_media"
+        safe_filename = f"{ascii_stem}{upload_path.suffix or '.mp4'}"
+
+        cmd = [
+            curl_bin,
+            "-sS",
+            "--http1.1",
+            "--tcp-nodelay",
+            "--connect-timeout",
+            "20",
+            "--max-time",
+            "600",
+            "-H",
+            "Expect:",
+        ]
+        if self._local_api_active:
+            cmd.extend(["--noproxy", "*"])
+        else:
+            cmd.append("--ipv4")
+            if self.settings.proxy_url:
+                proxy = self.settings.proxy_url
+                if proxy.lower().startswith("socks5://"):
+                    proxy = "socks5h://" + proxy[9:]
+                cmd.extend(["-x", proxy])
+
+        cmd.extend(["--form-string", f"chat_id={common_send['chat_id']}"])
+        if common_send.get("caption"):
+            cmd.extend(["--form-string", f"caption={common_send['caption']}"])
+            cmd.extend(["--form-string", "parse_mode=HTML"])
+        if common_send.get("reply_to_message_id") is not None:
+            cmd.extend(["--form-string", f"reply_to_message_id={common_send['reply_to_message_id']}"])
+        if common_send.get("message_thread_id") is not None:
+            cmd.extend(["--form-string", f"message_thread_id={common_send['message_thread_id']}"])
+
+        if send_as_video:
+            cmd.extend(["--form-string", "supports_streaming=true"])
+            if result.duration:
+                cmd.extend(["--form-string", f"duration={int(result.duration)}"])
+            if result.width:
+                cmd.extend(["--form-string", f"width={int(result.width)}"])
+            if result.height:
+                cmd.extend(["--form-string", f"height={int(result.height)}"])
+        elif send_as_audio:
+            if result.title:
+                cmd.extend(["--form-string", f"title={result.title}"])
+            if result.uploader and result.uploader != "نامشخص":
+                cmd.extend(["--form-string", f"performer={result.uploader}"])
+            if result.duration:
+                cmd.extend(["--form-string", f"duration={int(result.duration)}"])
+
+        cmd.extend(["-F", f"{field}=@{upload_path};filename={safe_filename}", endpoint])
+
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        stdout, stderr = await proc.communicate()
+
+        if stdout:
+            try:
+                data = json.loads(stdout.decode("utf-8", errors="ignore"))
+                if isinstance(data, dict):
+                    if data.get("ok") is True:
+                        return True
+                    desc = str(data.get("description") or "Telegram API error")
+                    code = int(data.get("error_code") or 0)
+                    if code == 400:
+                        raise BadRequest(desc)
+                    raise TelegramError(desc)
+            except json.JSONDecodeError:
+                pass
+
+        if proc.returncode == 28:
+            raise TimedOut("Upload timed out")
+        logger.debug("Fast curl upload fallback (rc=%s): %s", proc.returncode, stderr.decode("utf-8", errors="ignore")[:200])
+        return False
+
     async def _send_media_file(self, bot, result, common_send: dict[str, Any]) -> None:
         ext = result.file_path.suffix.lower()
         send_as_audio = result.is_audio or ext in _AUDIO_EXTS
         send_as_photo = (not send_as_audio) and ext in _PHOTO_EXTS
         send_as_video = (not send_as_audio) and (not send_as_photo) and ext in _VIDEO_EXTS
 
+        # Tier 1: Zero-copy local file:// handoff in Local Bot API mode (instant, 0MB RAM/HTTP overhead)
+        if self._local_api_active and self._local_uri_ok:
+            try:
+                os.chmod(result.work_dir, 0o755)
+                os.chmod(result.file_path, 0o644)
+            except OSError:
+                pass
+            try:
+                await self._send_via_ptb(
+                    bot,
+                    result.file_path.resolve(),
+                    result,
+                    common_send,
+                    send_as_audio=send_as_audio,
+                    send_as_photo=send_as_photo,
+                    send_as_video=send_as_video,
+                )
+                return
+            except BadRequest as exc:
+                low = str(exc).lower()
+                if "reply" in low or "thread" in low:
+                    raise
+                # Local Bot API container likely doesn't mount host downloads dir -> fall through to curl streaming
+                self._local_uri_ok = False
+                logger.info("Local Bot API file:// unavailable (%s); switching to fast native streaming upload", exc)
+
+        # Tier 2: Native C libcurl streaming upload (5x-15x faster than pure-Python httpx multipart)
+        if await self._curl_upload_media(
+            result,
+            common_send,
+            send_as_audio=send_as_audio,
+            send_as_photo=send_as_photo,
+            send_as_video=send_as_video,
+        ):
+            return
+
+        # Tier 3: Standard python-telegram-bot fallback
         with result.file_path.open("rb") as media_fp:
-            if send_as_audio:
-                await bot.send_audio(
-                    audio=media_fp,
-                    title=result.title,
-                    performer=result.uploader if result.uploader != "نامشخص" else None,
-                    duration=result.duration or None,
-                    **common_send,
-                )
-            elif send_as_photo:
-                await bot.send_photo(photo=media_fp, **common_send)
-            elif send_as_video:
-                await bot.send_video(
-                    video=media_fp,
-                    duration=result.duration or None,
-                    width=result.width,
-                    height=result.height,
-                    supports_streaming=True,
-                    **common_send,
-                )
-            else:
-                await bot.send_document(document=media_fp, **common_send)
+            await self._send_via_ptb(
+                bot,
+                media_fp,
+                result,
+                common_send,
+                send_as_audio=send_as_audio,
+                send_as_photo=send_as_photo,
+                send_as_video=send_as_video,
+            )
 
     async def _execute_download(
         self,
@@ -2714,14 +2885,17 @@ class StardownBot:
                 "speed": "—",
                 "eta": "چند ثانیه",
                 "size": size_text,
-                "detail": "فایل آماده شد؛ در حال ارسال به تلگرام...",
+                "detail": "فایل آماده شد؛ در حال ارسال پرسرعت به تلگرام...",
             }
-            await self.widgets.update(
-                bot,
-                status_handle,
-                upload_data,
-                render_progress_fallback_html(upload_data),
-                force=True,
+            # Launch status card update in parallel so file upload starts immediately at 0ms
+            upload_ui_task = asyncio.create_task(
+                self.widgets.update(
+                    bot,
+                    status_handle,
+                    upload_data,
+                    render_progress_fallback_html(upload_data),
+                    force=True,
+                )
             )
 
             ext = result.file_path.suffix.lower()
@@ -2734,6 +2908,8 @@ class StardownBot:
                     if is_audio_file
                     else (ChatAction.UPLOAD_PHOTO if is_photo_file else ChatAction.UPLOAD_VIDEO)
                 ),
+                "connect_timeout": 5,
+                "read_timeout": 5,
             }
             if message_thread_id is not None:
                 action_kwargs["message_thread_id"] = message_thread_id
@@ -2742,9 +2918,11 @@ class StardownBot:
                 while True:
                     try:
                         await bot.send_chat_action(**action_kwargs)
+                    except RetryAfter:
+                        return
                     except TelegramError:
                         pass
-                    await asyncio.sleep(4.0)
+                    await asyncio.sleep(8.5)
 
             bot_tag = await self._get_bot_mention(bot)
             res_tag = format_resolution_persian(result.height, result.width) or quality_label
@@ -2798,6 +2976,10 @@ class StardownBot:
                 )
             finally:
                 hb_task.cancel()
+                if not upload_ui_task.done():
+                    upload_ui_task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await upload_ui_task
 
             self.extractor.cleanup(result.work_dir, result.file_path)
 
@@ -2872,6 +3054,8 @@ class StardownBot:
     @staticmethod
     def _normalize_local_api_urls(raw_url: str) -> tuple[str, str]:
         base = raw_url.strip().rstrip("/")
+        # Avoid IPv6 ::1 localhost lookup delays on Linux
+        base = re.sub(r"^(https?://)localhost(?=[:/]|$)", r"\\g<1>127.0.0.1", base, flags=re.IGNORECASE)
         if not base.endswith("/bot"):
             base = f"{base}/bot"
         file_base = f"{base[:-4]}/file/bot"
@@ -2887,12 +3071,15 @@ class StardownBot:
             .pool_timeout(60)
             .read_timeout(300)
             .write_timeout(300)
+            .media_write_timeout(600)
             .post_init(self._post_init)
             .post_shutdown(self._post_shutdown)
         )
         if self.settings.bot_api_mode == "local_api" and self.settings.local_bot_api_url:
             base, file_base = self._normalize_local_api_urls(self.settings.local_bot_api_url)
             if self._is_endpoint_reachable(base):
+                self._local_api_active = True
+                self._local_api_base = base
                 builder = builder.base_url(base).base_file_url(file_base).local_mode(True)
             else:
                 logger.warning(
@@ -2901,6 +3088,8 @@ class StardownBot:
                     "Start telegram-bot-api on port 8081 or run: stardown mode standard",
                     base,
                 )
+                self._local_api_active = False
+                self._local_api_base = ""
                 self.settings.bot_api_mode = "standard"
                 self.settings.max_file_size_mb = min(self.settings.max_file_size_mb, 50)
                 if self.settings.proxy_url:

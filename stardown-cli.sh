@@ -460,9 +460,11 @@ cmd_mode() {
 
       if command -v docker >/dev/null 2>&1; then
         info "Starting aiogram/telegram-bot-api Docker container on 127.0.0.1:8081..."
+        mkdir -p "${INSTALL_DIR}/downloads"
         docker rm -f stardown-telegram-api >/dev/null 2>&1 || true
         docker run -d --name stardown-telegram-api --restart unless-stopped \
           -p 127.0.0.1:8081:8081 \
+          -v "${INSTALL_DIR}/downloads:${INSTALL_DIR}/downloads:ro" \
           -e TELEGRAM_API_ID="${api_id}" \
           -e TELEGRAM_API_HASH="${api_hash}" \
           -e TELEGRAM_LOCAL=1 \
