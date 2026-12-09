@@ -215,6 +215,8 @@ cmd_version() {
   [[ -x "${VENV_DIR}/bin/yt-dlp" ]] && ytdlp_ver="$("${VENV_DIR}/bin/yt-dlp" --version 2>&1)"
   local ff_ver="missing"
   command -v ffmpeg >/dev/null 2>&1 && ff_ver="$(ffmpeg -version 2>/dev/null | head -n 1 | awk '{print $3}')"
+  local aria2_ver="missing"
+  command -v aria2c >/dev/null 2>&1 && aria2_ver="$(aria2c --version 2>/dev/null | head -n 1 | awk '{print $3}')"
   local api_mode="$(get_env_val BOT_API_MODE)"
 
   echo -e "${CYAN}${BOLD}Stardown Version Info${NC}"
@@ -222,6 +224,7 @@ cmd_version() {
   echo "  Python          : ${py_ver}"
   echo "  yt-dlp          : ${ytdlp_ver}"
   echo "  FFmpeg          : ${ff_ver}"
+  echo "  aria2c (turbo)  : ${aria2_ver}"
   echo "  Telegram Mode   : ${api_mode:-standard}"
   echo "  Install Dir     : ${INSTALL_DIR}"
 }
@@ -258,12 +261,17 @@ cmd_doctor() {
     issues=$((issues + 1))
   fi
 
-  # 4. FFmpeg
+  # 4. FFmpeg & aria2c
   if command -v ffmpeg >/dev/null 2>&1; then
     ok "FFmpeg installed ($(ffmpeg -version | head -n 1 | awk '{print $3}'))."
   else
     err "FFmpeg not found; 1080p muxing and MP3 extraction will fail."
     issues=$((issues + 1))
+  fi
+  if command -v aria2c >/dev/null 2>&1; then
+    ok "aria2c installed (16-connection turbo downloads enabled)."
+  else
+    warn "aria2c not installed; install aria2 for maximum multi-connection download speed."
   fi
 
   # 5. .env & permissions
@@ -964,6 +972,21 @@ cmd_update() {
 
     if [[ -f "${INSTALL_DIR}/stardown-cli.sh" ]]; then
       install -m 755 "${INSTALL_DIR}/stardown-cli.sh" "${CLI_BIN}"
+    fi
+
+    if ! command -v aria2c >/dev/null 2>&1; then
+      info "Installing aria2 for high-speed 16-connection downloads..."
+      if command -v apt-get >/dev/null 2>&1; then
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq aria2 >/dev/null 2>&1 || true
+      elif command -v dnf >/dev/null 2>&1; then
+        dnf install -y -q aria2 >/dev/null 2>&1 || true
+      elif command -v yum >/dev/null 2>&1; then
+        yum install -y -q aria2 >/dev/null 2>&1 || true
+      elif command -v pacman >/dev/null 2>&1; then
+        pacman -Sy --noconfirm aria2 >/dev/null 2>&1 || true
+      elif command -v apk >/dev/null 2>&1; then
+        apk add --no-cache aria2 >/dev/null 2>&1 || true
+      fi
     fi
 
     new_commit="$(git -c safe.directory="${INSTALL_DIR}" -C "${INSTALL_DIR}" rev-parse --short HEAD 2>/dev/null || echo 'latest')"

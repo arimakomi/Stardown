@@ -263,11 +263,19 @@ test('workspace root contains ready-to-push Stardown files for arimakomi/Stardow
   assert.match(botContent, /connection_pool_size\(32\)/);
   assert.match(botContent, /ChatType\.GROUP/);
   assert.match(botContent, /ChatType\.SUPERGROUP/);
+  assert.match(botContent, /BotCommandScopeDefault/);
+  assert.match(botContent, /BotCommandScopeChat/);
+  assert.match(botContent, /extract_first_url/);
+  assert.match(botContent, /is_likely_media_url/);
+  assert.match(botContent, /CommandHandler\(\["dl", "download"\], self\.cmd_dl\)/);
+  assert.match(botContent, /_send_media_file/);
+  assert.match(botContent, /download_done/);
+  assert.match(botContent, /message_thread_id/);
   assert.match(botContent, /WidgetMessenger/);
   assert.match(botContent, /_get_bot_mention/);
   assert.match(botContent, /except \(TimedOut, TimeoutError\):/);
-  assert.match(botContent, /read_timeout=600/);
-  assert.match(botContent, /write_timeout=600/);
+  assert.match(botContent, /"read_timeout": 600/);
+  assert.match(botContent, /"write_timeout": 600/);
   assert.match(botContent, /_periodic_cleanup_loop/);
   assert.match(botContent, /self\.extractor\.cleanup\(result\.work_dir, result\.file_path\)/);
   assert.match(botContent, /progress_busy/);
@@ -279,16 +287,26 @@ test('workspace root contains ready-to-push Stardown files for arimakomi/Stardow
   assert.match(widgetsContent, /TelegramWidget/);
   assert.match(widgetsContent, /chatDataChanged/);
   assert.match(widgetsContent, /--tg-theme-/);
+  assert.match(widgetsContent, /data-st=probing/);
+  assert.match(widgetsContent, /data-st=processing/);
+  assert.match(widgetsContent, /data-st=uploading/);
+  assert.match(widgetsContent, /render_media_caption_html/);
+  assert.match(widgetsContent, /RetryAfter/);
   assert.match(widgetsContent, /<svg/);
   assert.doesNotMatch(widgetsContent, /yt-dlp|yt_dlp|ffmpeg/i);
 
   const downloaderContent = fs.readFileSync('downloader.py', 'utf8');
   assert.match(downloaderContent, /effective_ytdlp_proxy/);
   assert.match(downloaderContent, /"source_address": "0\.0\.0\.0"/);
-  assert.match(downloaderContent, /"concurrent_fragment_downloads": 4/);
-  assert.match(downloaderContent, /"http_chunk_size": 4 \* 1024 \* 1024/);
+  assert.match(downloaderContent, /"concurrent_fragment_downloads": 16/);
+  assert.match(downloaderContent, /"http_chunk_size": 10 \* 1024 \* 1024/);
+  assert.match(downloaderContent, /"buffersize": 262144/);
   assert.match(downloaderContent, /"throttledratelimit": 100_000/);
   assert.match(downloaderContent, /"continuedl": True/);
+  assert.match(downloaderContent, /LiveProgressTracker/);
+  assert.match(downloaderContent, /parse_aria2_progress/);
+  assert.match(downloaderContent, /_aria2_fetch_stream/);
+  assert.match(downloaderContent, /is_likely_media_url/);
   assert.match(downloaderContent, /purge_stale_downloads/);
   assert.match(downloaderContent, /sanitize_user_error/);
 
@@ -296,7 +314,7 @@ test('workspace root contains ready-to-push Stardown files for arimakomi/Stardow
   assert.match(envExampleContent, /YTDLP_PROXY_URL=/);
   assert.match(envExampleContent, /GROUP_AUTO_DOWNLOAD=true/);
 
-  // Verify Settings, widgets.py (Bot API #widget templates + fallback), and downloader Persian helpers/cleanup in real Python
+  // Verify Settings, widgets.py (Bot API #widget templates + rich Persian cards & captions), downloader live speed/ETA & aria2 parser, and bot.py admin/group logic in real Python
   execFileSync('python3', [
     '-c',
     `
@@ -306,21 +324,50 @@ dotenv_stub = types.ModuleType("dotenv")
 dotenv_stub.load_dotenv = lambda: None
 sys.modules["dotenv"] = dotenv_stub
 
-# Stub telegram & yt_dlp so widgets.py and downloader.py can be unit-tested without pip deps
+# Stub telegram & yt_dlp so widgets.py, downloader.py, and bot.py can be unit-tested without pip deps
 tg_mod = types.ModuleType("telegram")
 tg_mod.Bot = object
-tg_mod.InlineKeyboardMarkup = object
+tg_mod.BotCommand = lambda c, d: (c, d)
+tg_mod.BotCommandScopeChat = lambda chat_id: ("chat", chat_id)
+tg_mod.BotCommandScopeDefault = lambda: ("default",)
+class _Btn:
+    def __init__(self, text, **kw):
+        self.text = text
+        self.kw = kw
+class _Markup:
+    def __init__(self, inline_keyboard):
+        self.inline_keyboard = inline_keyboard
+tg_mod.InlineKeyboardButton = _Btn
+tg_mod.InlineKeyboardMarkup = _Markup
+tg_mod.Update = object
 tg_mod.Message = object
 tg_mod.ReplyParameters = object
+
 tg_const = types.ModuleType("telegram.constants")
 tg_const.ParseMode = type("ParseMode", (), {"HTML": "HTML"})
+tg_const.ChatAction = type("ChatAction", (), {"UPLOAD_VIDEO": "uv", "UPLOAD_AUDIO": "ua", "UPLOAD_PHOTO": "up"})
+tg_const.ChatType = type("ChatType", (), {"PRIVATE": "private", "GROUP": "group", "SUPERGROUP": "supergroup"})
+tg_const.MessageEntityType = type("MessageEntityType", (), {"URL": "url", "TEXT_LINK": "text_link"})
+
 tg_err = types.ModuleType("telegram.error")
-tg_err.BadRequest = type("BadRequest", (Exception,), {})
 tg_err.TelegramError = type("TelegramError", (Exception,), {})
-tg_err.TimedOut = type("TimedOut", (Exception,), {})
+tg_err.BadRequest = type("BadRequest", (tg_err.TelegramError,), {})
+tg_err.Forbidden = type("Forbidden", (tg_err.TelegramError,), {})
+tg_err.TimedOut = type("TimedOut", (tg_err.TelegramError,), {})
+tg_err.RetryAfter = type("RetryAfter", (tg_err.TelegramError,), {"retry_after": 1})
+
+tg_ext = types.ModuleType("telegram.ext")
+tg_ext.Application = object
+tg_ext.CallbackQueryHandler = object
+tg_ext.CommandHandler = object
+tg_ext.ContextTypes = type("ContextTypes", (), {"DEFAULT_TYPE": object})
+tg_ext.MessageHandler = object
+tg_ext.filters = object
+
 sys.modules["telegram"] = tg_mod
 sys.modules["telegram.constants"] = tg_const
 sys.modules["telegram.error"] = tg_err
+sys.modules["telegram.ext"] = tg_ext
 
 ytdlp_stub = types.ModuleType("yt_dlp")
 sys.modules["yt_dlp"] = ytdlp_stub
@@ -341,32 +388,69 @@ for name in ("WELCOME_WIDGET_HTML", "MEDIA_PREVIEW_WIDGET_HTML", "PROGRESS_WIDGE
     assert "TelegramWidget" in tpl and "chatDataChanged" in tpl and "--tg-theme-" in tpl and "<svg" in tpl
     assert "yt-dlp" not in tpl.lower() and "ffmpeg" not in tpl.lower()
 
-prog_html = widgets.render_progress_fallback_html({
+# Verify each progress stage renders a distinct rich card with step rail & stage-appropriate metrics
+probe_html = widgets.render_progress_fallback_html({"stage": "probing", "title": "کلیپ", "pct": 20})
+dl_html = widgets.render_progress_fallback_html({
     "stage": "downloading",
     "title": "ویدئو نمونه",
+    "platform": "یوتیوب",
     "quality": "کیفیت ۱۰۸۰ (فول اچ‌دی)",
     "pct": 65,
     "speed": "۴.۲ مگابایت/ثانیه",
     "eta": "۵ ثانیه",
     "size": "۱۸.۴ مگابایت",
+    "downloaded": "۱۲.۰ مگابایت",
 })
-assert "۶۵٪" in prog_html and "ویدئو نمونه" in prog_html and "yt-dlp" not in prog_html.lower()
+proc_html = widgets.render_progress_fallback_html({"stage": "processing", "title": "ویدئو نمونه", "quality": "بهترین کیفیت", "size": "۱۸.۴ مگابایت", "pct": 100})
+up_html = widgets.render_progress_fallback_html({"stage": "uploading", "title": "ویدئو نمونه", "quality": "بهترین کیفیت", "size": "۱۸.۴ مگابایت", "pct": 100})
+done_html = widgets.render_progress_fallback_html({"stage": "done", "title": "ویدئو نمونه", "quality": "بهترین کیفیت", "size": "۱۸.۴ مگابایت", "elapsed": "۳.۲ ثانیه", "pct": 100})
 
-welcome_html = widgets.render_welcome_fallback_html({"limit": "۵۰ مگابایت", "group": "فعال", "audio": "صوت باکیفیت"})
-assert "استارداون" in welcome_html and "۵۰ مگابایت" in welcome_html and "yt-dlp" not in welcome_html.lower()
+assert "مرحله ۱ از ۴" in probe_html and "سرعت" not in probe_html
+assert "مرحله ۲ از ۴" in dl_html and "۶۵٪" in dl_html and "۴.۲ مگابایت/ثانیه" in dl_html and "۵ ثانیه" in dl_html and "۱۲.۰ مگابایت از ۱۸.۴ مگابایت" in dl_html
+assert "مرحله ۳ از ۴" in proc_html and "سرعت" not in proc_html
+assert "مرحله ۴ از ۴" in up_html and "سرعت" not in up_html
+assert "پاک‌سازی خودکار" in done_html and "۳.۲ ثانیه" in done_html and "سرعت" not in done_html
 
-preview_html = widgets.render_media_preview_fallback_html({"title": "کلیپ", "platform": "یوتیوب", "uploader": "کانال", "duration": "۰۱:۲۰"})
-assert "کلیپ" in preview_html and "یوتیوب" in preview_html and "yt-dlp" not in preview_html.lower()
+welcome_html = widgets.render_welcome_fallback_html({"limit": "۵۰ مگابایت", "group": "فعال ✅", "audio": "صوت باکیفیت"})
+assert "اِستارداون" in welcome_html and "۵۰ مگابایت" in welcome_html and "yt-dlp" not in welcome_html.lower()
+
+preview_html = widgets.render_media_preview_fallback_html({
+    "title": "کلیپ",
+    "platform": "یوتیوب",
+    "emoji": "▶️",
+    "uploader": "کانال",
+    "duration": "۰۱:۲۰",
+    "resolution": "فول اچ‌دی (۱۰۸۰p)",
+    "views": "۱.۴ میلیون",
+    "likes": "۹۲ هزار",
+    "upload_date": "۲۰۲۵/۱۱/۱۸",
+    "est_size": "۲۸.۵ مگابایت",
+})
+assert "کلیپ" in preview_html and "۱.۴ میلیون" in preview_html and "۲۸.۵ مگابایت" in preview_html and "yt-dlp" not in preview_html.lower()
+
+caption_html = widgets.render_media_caption_html(
+    title="ویدئو عالی",
+    platform="اینستاگرام",
+    emoji="📸",
+    uploader="پیج نمونه",
+    quality_label="فول اچ‌دی (۱۰۸۰p)",
+    duration_text="۰۰:۴۵",
+    size_text="۱۲.۳ مگابایت",
+    elapsed_text="۲.۸ ثانیه",
+    bot_tag="@stardown_bot",
+    is_audio=False,
+)
+assert "جزئیات فایل دریافت‌شده" in caption_html and "۱۲.۳ مگابایت" in caption_html and "@stardown_bot" in caption_html and "۲.۸ ثانیه" in caption_html
 
 stats_html = widgets.render_stats_fallback_html({"downloads": 12, "mode": "استاندارد", "limit": "۵۰ مگابایت", "group": "فعال", "concurrency": 3})
 assert "۱۲" in stats_html and "استاندارد" in stats_html and "yt-dlp" not in stats_html.lower()
 
 help_html = widgets.render_help_fallback_html({"admin_hint": ""})
-assert "گروه" in help_html and "yt-dlp" not in help_html.lower()
+assert "/dl" in help_html and "yt-dlp" not in help_html.lower()
 
 import downloader
 cleaned = downloader.sanitize_user_error(RuntimeError("ERROR: [youtube] yt-dlp failed: Sign in to confirm you're not a bot"))
-assert "yt-dlp" not in cleaned.lower() and "کوکی" in cleaned
+assert "yt-dlp" not in cleaned.lower() and "احراز هویت" in cleaned
 unknown_cleaned = downloader.sanitize_user_error(RuntimeError("Weird raw English exception xyz"))
 assert "English" not in unknown_cleaned and "خطا" in unknown_cleaned
 assert downloader.localize_platform("Youtube") == "یوتیوب"
@@ -374,7 +458,49 @@ assert downloader.localize_platform("Instagram") == "اینستاگرام"
 assert "مگابایت" in downloader.format_bytes_human(15 * 1024 * 1024)
 assert "مگابایت/ثانیه" in downloader.format_speed_persian(3.5 * 1024 * 1024)
 assert downloader.is_unsupported_media_error(RuntimeError("ERROR: Unsupported URL: https://example.com")) is True
+assert downloader.is_unsupported_media_error(RuntimeError("ERROR: [instagram] Unable to extract webpage video data")) is False
 assert downloader.is_unsupported_media_error(RuntimeError("HTTP Error 403: Forbidden")) is False
+assert downloader.is_likely_media_url("https://www.instagram.com/reel/abc123/") is True
+assert downloader.is_likely_media_url("https://youtu.be/dQw4w9WgXcQ") is True
+assert downloader.is_likely_media_url("https://cdn.example.com/clip.mp4") is True
+assert downloader.is_likely_media_url("https://google.com/search?q=test") is False
+assert "میلیون" in downloader.format_compact_count_persian(1_450_000)
+assert downloader.format_upload_date_persian("20251118") == "۲۰۲۵/۱۱/۱۸"
+
+# Verify LiveProgressTracker computes accurate speed & ETA even when yt-dlp omits them
+tracker = downloader.LiveProgressTracker(min_interval=1.0)
+tracker.compute({"filename": "v.mp4", "downloaded_bytes": 1_000_000, "total_bytes": 20_000_000, "speed": None, "eta": None}, now=10.0)
+upd = tracker.compute({"filename": "v.mp4", "downloaded_bytes": 6_000_000, "total_bytes": 20_000_000, "speed": None, "eta": None}, now=11.0, title="تست", platform="یوتیوب")
+assert upd is not None and upd.speed != "—" and upd.eta != "—" and "مگابایت/ثانیه" in upd.speed and "ثانیه" in upd.eta
+assert round(upd.pct) == 30 and upd.platform == "یوتیوب"
+
+# Verify fragment-only stream progress & ETA
+tracker_frag = downloader.LiveProgressTracker(min_interval=1.0)
+upd_frag = tracker_frag.compute({"filename": "hls.ts", "downloaded_bytes": 2_000_000, "fragment_index": 5, "fragment_count": 20, "elapsed": 2.5}, now=20.0, force=True)
+assert upd_frag is not None and round(upd_frag.pct) == 25 and upd_frag.eta != "—"
+
+# Verify aria2c live progress line parser
+parsed = downloader.parse_aria2_progress("[#a1b2c3 18.5MiB/50.0MiB(37%) CN:16 DL:14.2MiB ETA:2s]")
+assert parsed is not None
+dl_b, tot_b, pct, spd_bps, eta_sec = parsed
+assert pct == 37.0 and eta_sec == 2 and spd_bps > 14_000_000 and tot_b > 50_000_000
+
+# Verify bot.py admin-only start buttons & group URL entity extraction
+import bot as stardown_bot
+s = config.Settings(bot_token="123:abc", admin_ids={999})
+b = stardown_bot.StardownBot(s)
+user_buttons = [btn.text for row in b._build_start_markup(111).inline_keyboard for btn in row]
+admin_buttons = [btn.text for row in b._build_start_markup(999).inline_keyboard for btn in row]
+assert not any("مدیریت" in t for t in user_buttons), f"Non-admin saw admin button: {user_buttons}"
+assert any("مدیریت" in t for t in admin_buttons), f"Admin missing admin button: {admin_buttons}"
+
+fake_ent_bare = types.SimpleNamespace(type="url", offset=5, length=24)
+fake_msg_bare = types.SimpleNamespace(text="ببین instagram.com/reel/abc12 اینجا", caption=None, entities=[fake_ent_bare], caption_entities=None)
+assert stardown_bot.extract_first_url(fake_msg_bare) == "https://instagram.com/reel/abc12"
+
+fake_ent_link = types.SimpleNamespace(type="text_link", url="https://youtu.be/dQw4w9WgXcQ")
+fake_msg_link = types.SimpleNamespace(text="اینجا کلیک کن", caption=None, entities=[fake_ent_link], caption_entities=None)
+assert stardown_bot.extract_first_url(fake_msg_link) == "https://youtu.be/dQw4w9WgXcQ"
 
 # Verify immediate cleanup removes both media file and temp work directory
 tmp_dir = pathlib.Path(tempfile.mkdtemp(prefix="stardown-test-"))
@@ -404,6 +530,7 @@ assert not tmp_file.exists() and not tmp_dir.exists()
   const installContent = fs.readFileSync('install.sh', 'utf8');
   assert.match(installContent, /arimakomi/);
   assert.match(installContent, /Stardown/);
+  assert.match(installContent, /aria2/);
   assert.match(installContent, /stardown-cli\.sh/);
   assert.match(installContent, /https:\/\/github\.com\/yt-dlp\/yt-dlp/);
 

@@ -299,6 +299,20 @@ upgrade_python_and_ytdlp() {
   if ! command -v ffmpeg >/dev/null 2>&1; then
     warn "FFmpeg not found in PATH. Install ffmpeg for 1080p muxing and MP3 extraction."
   fi
+  if ! command -v aria2c >/dev/null 2>&1; then
+    info "Installing aria2 for high-speed 16-connection downloads..."
+    if command -v apt-get >/dev/null 2>&1; then
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq aria2 >/dev/null 2>&1 || true
+    elif command -v dnf >/dev/null 2>&1; then
+      dnf install -y -q aria2 >/dev/null 2>&1 || true
+    elif command -v yum >/dev/null 2>&1; then
+      yum install -y -q aria2 >/dev/null 2>&1 || true
+    elif command -v pacman >/dev/null 2>&1; then
+      pacman -Sy --noconfirm aria2 >/dev/null 2>&1 || true
+    elif command -v apk >/dev/null 2>&1; then
+      apk add --no-cache aria2 >/dev/null 2>&1 || true
+    fi
+  fi
   ok "Python dependencies & yt-dlp upgraded."
 }
 

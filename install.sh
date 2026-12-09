@@ -54,25 +54,25 @@ print_banner() {
 }
 
 install_system_dependencies() {
-  info "Checking and installing system prerequisites (python3, venv, ffmpeg, git, curl, jq)..."
+  info "Checking and installing system prerequisites (python3, venv, ffmpeg, aria2, git, curl, jq)..."
   if command -v apt-get >/dev/null 2>&1; then
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -y -qq
-    apt-get install -y -qq python3 python3-pip python3-venv ffmpeg git curl ca-certificates jq
+    apt-get install -y -qq python3 python3-pip python3-venv ffmpeg aria2 git curl ca-certificates jq
   elif command -v dnf >/dev/null 2>&1; then
-    dnf install -y -q python3 python3-pip ffmpeg git curl ca-certificates jq
+    dnf install -y -q python3 python3-pip ffmpeg aria2 git curl ca-certificates jq
   elif command -v yum >/dev/null 2>&1; then
     yum install -y -q epel-release || true
-    yum install -y -q python3 python3-pip ffmpeg git curl ca-certificates jq
+    yum install -y -q python3 python3-pip ffmpeg aria2 git curl ca-certificates jq
   elif command -v pacman >/dev/null 2>&1; then
-    pacman -Sy --noconfirm python python-pip ffmpeg git curl ca-certificates jq
+    pacman -Sy --noconfirm python python-pip ffmpeg aria2 git curl ca-certificates jq
   elif command -v apk >/dev/null 2>&1; then
-    apk add --no-cache python3 py3-pip ffmpeg git curl ca-certificates jq bash
+    apk add --no-cache python3 py3-pip ffmpeg aria2 git curl ca-certificates jq bash
   else
-    err "Unsupported package manager. Please install python3, ffmpeg, git, curl, and jq manually."
+    err "Unsupported package manager. Please install python3, ffmpeg, aria2, git, curl, and jq manually."
     exit 1
   fi
-  ok "System prerequisites ready ($(python3 --version), FFmpeg installed)."
+  ok "System prerequisites ready ($(python3 --version), FFmpeg & aria2 installed)."
 }
 
 clone_or_update_repo() {

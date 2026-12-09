@@ -1,4 +1,4 @@
-"""Stardown — Fast Universal Telegram Media Downloader Bot with Native Widgets & Group Auto-Download."""
+"""Stardown — Fast Universal Telegram Media Downloader Bot with Rich Persian Cards, Widgets & Group Auto-Download."""
 
 from __future__ import annotations
 
@@ -11,11 +11,18 @@ import subprocess
 import sys
 import uuid
 from dataclasses import dataclass
-from typing import Final
+from typing import Any, Final
 from urllib.parse import urlparse
 
-from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.constants import ChatAction, ChatType, ParseMode
+from telegram import (
+    BotCommand,
+    BotCommandScopeChat,
+    BotCommandScopeDefault,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Update,
+)
+from telegram.constants import ChatAction, ChatType, MessageEntityType, ParseMode
 from telegram.error import BadRequest, Forbidden, TelegramError, TimedOut
 from telegram.ext import (
     Application,
@@ -28,10 +35,16 @@ from telegram.ext import (
 
 from config import Settings
 from downloader import (
+    ProgressUpdate,
     StardownExtractor,
     format_bytes_human,
+    format_compact_count_persian,
     format_duration_persian,
+    format_elapsed_persian,
+    format_resolution_persian,
+    is_likely_media_url,
     is_unsupported_media_error,
+    platform_emoji,
     sanitize_user_error,
     to_persian_digits,
 )
@@ -45,6 +58,7 @@ from widgets import (
     WidgetMessenger,
     esc,
     render_help_fallback_html,
+    render_media_caption_html,
     render_media_preview_fallback_html,
     render_progress_fallback_html,
     render_stats_fallback_html,
@@ -58,6 +72,9 @@ logging.basicConfig(
 logger = logging.getLogger("stardown")
 
 URL_REGEX: Final[re.Pattern[str]] = re.compile(r"""https?://[^\s<>"']+""", re.IGNORECASE)
+_AUDIO_EXTS: Final[set[str]] = {".mp3", ".m4a", ".ogg", ".opus", ".flac", ".wav", ".aac"}
+_PHOTO_EXTS: Final[set[str]] = {".jpg", ".jpeg", ".png", ".webp"}
+_VIDEO_EXTS: Final[set[str]] = {".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi"}
 
 QUALITY_LABELS: Final[dict[str, str]] = {
     "best": "بهترین کیفیت",
@@ -72,6 +89,28 @@ AUDIO_LABELS: Final[dict[str, str]] = {
     "m4a": "صوت فشرده (ام‌فور‌ای)",
     "opus": "صوت کم‌حجم (اوپوس)",
 }
+
+
+def extract_first_url(msg: Any) -> str | None:
+    """Extract first URL from Telegram entities (URL / TEXT_LINK) or plain text/caption."""
+    if msg is None:
+        return None
+    text = getattr(msg, "text", None) or getattr(msg, "caption", None) or ""
+    entities = getattr(msg, "entities", None) or getattr(msg, "caption_entities", None) or ()
+    for ent in entities:
+        ent_type = getattr(ent, "type", None)
+        if ent_type in {MessageEntityType.TEXT_LINK, "text_link"} and getattr(ent, "url", None):
+            return str(ent.url).strip()
+        if ent_type in {MessageEntityType.URL, "url"}:
+            offset = int(getattr(ent, "offset", 0))
+            length = int(getattr(ent, "length", 0))
+            raw = text[offset : offset + length].strip().rstrip(".,);!؟،")
+            if raw:
+                return raw if raw.lower().startswith(("http://", "https://")) else f"https://{raw}"
+    match = URL_REGEX.search(text)
+    if match:
+        return match.group(0).rstrip(".,);!؟،")
+    return None
 
 
 @dataclass(slots=True)
@@ -116,6 +155,33 @@ class StardownBot:
             return f"{to_persian_digits(f'{gb:.0f}')} گیگابایت"
         return f"{to_persian_digits(self.settings.max_file_size_mb)} مگابایت"
 
+    def _stats_payload(self) -> dict[str, Any]:
+        return {
+            "downloads": self.total_downloads,
+            "mode": "سرور محلی (۲ گیگابایت)" if self.settings.bot_api_mode == "local_api" else "استاندارد",
+            "limit": self._limit_label(),
+            "group": "فعال" if self.settings.group_auto_download else "غیرفعال",
+            "concurrency": self.settings.max_concurrent_downloads,
+            "tg_proxy": "فعال" if self.settings.proxy_url else "مستقیم",
+            "dl_proxy": "فعال" if self.settings.effective_ytdlp_proxy else "مستقیم",
+        }
+
+    def _admin_keyboard(self) -> InlineKeyboardMarkup:
+        grp_label = (
+            "👥 دانلود خودکار گروه: فعال ✅ (کلیک برای خاموش)"
+            if self.settings.group_auto_download
+            else "👥 دانلود خودکار گروه: غیرفعال ⏸ (کلیک برای روشن)"
+        )
+        return InlineKeyboardMarkup(
+            [
+                [InlineKeyboardButton(grp_label, callback_data="adm:toggle_group")],
+                [
+                    InlineKeyboardButton("🔄 بروزرسانی آمار", callback_data="adm:refresh"),
+                    InlineKeyboardButton("⬆️ بروزرسانی هسته", callback_data="adm:update_core"),
+                ],
+            ]
+        )
+
     async def _periodic_cleanup_loop(self) -> None:
         while True:
             await asyncio.sleep(900)
@@ -124,7 +190,6 @@ class StardownBot:
                 logger.info("Auto-cleaned %d stale temporary item(s) from downloads dir", removed)
 
     async def _post_init(self, app: Application) -> None:
-        # Clean any leftover files from previous interrupted runs immediately on boot
         removed = self.extractor.purge_stale_downloads(max_age_seconds=0)
         if removed:
             logger.info("Cleaned %d leftover item(s) on startup", removed)
@@ -133,13 +198,31 @@ class StardownBot:
         try:
             me = await app.bot.get_me()
             self.bot_username = me.username or ""
-            await app.bot.set_my_commands(
-                [
-                    BotCommand("start", "شروع و معرفی بات دانلودر"),
-                    BotCommand("help", "راهنمای استفاده در چت خصوصی و گروه"),
-                    BotCommand("stats", "آمار و وضعیت سرور (ادمین)"),
-                ]
-            )
+
+            # Default menu for regular users: ZERO admin commands exposed
+            user_commands = [
+                BotCommand("start", "شروع و معرفی بات دانلودر"),
+                BotCommand("dl", "دانلود سریع لینک (مناسب چت و گروه)"),
+                BotCommand("help", "راهنمای استفاده در چت خصوصی و گروه"),
+            ]
+            await app.bot.set_my_commands(user_commands, scope=BotCommandScopeDefault())
+
+            # Admin-only menu scoped strictly to configured ADMIN_IDS chats
+            admin_commands = [
+                *user_commands,
+                BotCommand("stats", "پنل مدیریت و آمار سرور"),
+                BotCommand("group", "تنظیم دانلود خودکار در گروه‌ها"),
+                BotCommand("allow", "افزودن کاربر به لیست مجاز"),
+                BotCommand("update_core", "بروزرسانی هسته دانلود"),
+            ]
+            for admin_id in self.settings.admin_ids:
+                try:
+                    await app.bot.set_my_commands(
+                        admin_commands,
+                        scope=BotCommandScopeChat(chat_id=admin_id),
+                    )
+                except TelegramError as exc:
+                    logger.debug("set_my_commands skipped for admin %s: %s", admin_id, exc)
         except TelegramError as exc:
             logger.debug("post_init skipped: %s", exc)
 
@@ -164,11 +247,30 @@ class StardownBot:
         )
         if update.effective_message:
             await update.effective_message.reply_text(
-                f"برای استفاده از <b>استارداون</b> ابتدا در کانال {esc(channel)} عضو شوید و سپس لینک خود را دوباره بفرستید.",
+                f"برای استفاده از <b>اِستارداون</b> ابتدا در کانال {esc(channel)} عضو شوید و سپس لینک خود را دوباره بفرستید.",
                 parse_mode=ParseMode.HTML,
                 reply_markup=keyboard,
             )
         return False
+
+    def _build_start_markup(self, user_id: int) -> InlineKeyboardMarkup:
+        buttons: list[list[InlineKeyboardButton]] = []
+        if self.bot_username:
+            buttons.append(
+                [
+                    InlineKeyboardButton(
+                        "➕ افزودن به گروه (دانلود خودکار)",
+                        url=f"https://t.me/{self.bot_username}?startgroup=true",
+                    )
+                ]
+            )
+        row: list[InlineKeyboardButton] = [
+            InlineKeyboardButton("📘 راهنمای استفاده", callback_data="ui:help")
+        ]
+        if self._is_admin(user_id):
+            row.append(InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="ui:admin"))
+        buttons.append(row)
+        return InlineKeyboardMarkup(buttons)
 
     async def cmd_start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not update.effective_message or not update.effective_user or not update.effective_chat:
@@ -180,23 +282,11 @@ class StardownBot:
         await self._get_bot_mention(context.bot)
         data = {
             "limit": self._limit_label(),
-            "group": "فعال" if self.settings.group_auto_download else "غیرفعال",
+            "group": "فعال ✅" if self.settings.group_auto_download else "غیرفعال ⏸",
             "audio": AUDIO_LABELS.get(self.settings.audio_format, "صوت باکیفیت"),
             "mode": "حالت ۲ گیگابایتی" if self.settings.bot_api_mode == "local_api" else "آماده دریافت",
         }
-        buttons: list[list[InlineKeyboardButton]] = []
-        if self.bot_username:
-            buttons.append(
-                [
-                    InlineKeyboardButton(
-                        "➕ افزودن به گروه (دانلود خودکار)",
-                        url=f"https://t.me/{self.bot_username}?startgroup=true",
-                    )
-                ]
-            )
-        buttons.append([InlineKeyboardButton("📘 راهنمای استفاده", callback_data="ui:help")])
-        markup = InlineKeyboardMarkup(buttons)
-
+        markup = self._build_start_markup(update.effective_user.id)
         is_private = update.effective_chat.type == ChatType.PRIVATE
         await self.widgets.send(
             context.bot,
@@ -220,8 +310,8 @@ class StardownBot:
 
     async def _send_help_card(self, bot, chat_id: int, user_id: int, *, is_private: bool) -> None:
         admin_hint = ""
-        if self._is_admin(user_id):
-            admin_hint = "دستورات مدیریتی: آمار /stats · گروه /group · مجوز /allow · بروزرسانی /update_core"
+        if is_private and self._is_admin(user_id):
+            admin_hint = "دستورات مدیریتی (ویژه ادمین): آمار /stats · گروه /group · مجوز /allow · بروزرسانی /update_core"
         data = {"admin_hint": admin_hint}
         await self.widgets.send(
             bot,
@@ -232,28 +322,27 @@ class StardownBot:
             allow_widget=is_private,
         )
 
+    async def _send_admin_panel(self, bot, chat_id: int, *, is_private: bool) -> None:
+        data = self._stats_payload()
+        await self.widgets.send(
+            bot,
+            chat_id,
+            STATS_WIDGET_HTML,
+            data,
+            render_stats_fallback_html(data),
+            allow_widget=is_private,
+            reply_markup=self._admin_keyboard(),
+        )
+
     async def cmd_stats(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not update.effective_message or not update.effective_user or not update.effective_chat:
             return
         if not self._is_admin(update.effective_user.id):
-            await update.effective_message.reply_text("این دستور فقط برای ادمین بات فعال است.")
             return
-        data = {
-            "downloads": self.total_downloads,
-            "mode": "سرور محلی (۲ گیگابایت)" if self.settings.bot_api_mode == "local_api" else "استاندارد",
-            "limit": self._limit_label(),
-            "group": "فعال" if self.settings.group_auto_download else "غیرفعال",
-            "concurrency": self.settings.max_concurrent_downloads,
-            "tg_proxy": "فعال" if self.settings.proxy_url else "مستقیم",
-            "dl_proxy": "فعال" if self.settings.effective_ytdlp_proxy else "مستقیم",
-        }
-        await self.widgets.send(
+        await self._send_admin_panel(
             context.bot,
             update.effective_chat.id,
-            STATS_WIDGET_HTML,
-            data,
-            render_stats_fallback_html(data),
-            allow_widget=update.effective_chat.type == ChatType.PRIVATE,
+            is_private=update.effective_chat.type == ChatType.PRIVATE,
         )
 
     async def cmd_group(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -290,13 +379,45 @@ class StardownBot:
             parse_mode=ParseMode.HTML,
         )
 
-    async def cmd_update_core(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not update.effective_message or not update.effective_user:
+    async def cmd_dl(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Explicit /dl <url> or reply /dl command — works in groups even when Privacy Mode is ON."""
+        msg = update.effective_message
+        chat = update.effective_chat
+        user = update.effective_user
+        if not msg or not chat:
             return
-        if not self._is_admin(update.effective_user.id):
-            await update.effective_message.reply_text("این دستور فقط برای ادمین بات فعال است.")
+        user_id = user.id if user else 0
+        if self.settings.access_policy == "whitelist" and user_id and not self._is_authorized(user_id):
             return
-        status_msg = await update.effective_message.reply_text("⏳ در حال بروزرسانی هسته دانلود استارداون...")
+
+        url = extract_first_url(msg) or extract_first_url(getattr(msg, "reply_to_message", None))
+        if not url:
+            await msg.reply_text(
+                "برای دانلود کافیست بنویسید: <code>/dl لینک</code> یا روی پیام حاوی لینک عبارت <code>/dl</code> را ریپلای کنید.",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+
+        is_private = chat.type == ChatType.PRIVATE
+        thread_id = msg.message_thread_id if getattr(msg, "is_topic_message", False) else None
+        await self._execute_download(
+            bot=context.bot,
+            chat_id=chat.id,
+            url=url,
+            preset="best",
+            title_hint="در حال دریافت لینک...",
+            is_private=is_private,
+            reply_to_message_id=msg.message_id,
+            message_thread_id=thread_id,
+            silent_on_unsupported=False,
+            delete_status_on_done=not is_private,
+        )
+
+    async def _run_core_update(self, bot, chat_id: int) -> None:
+        status_msg = await bot.send_message(
+            chat_id=chat_id,
+            text="⏳ در حال بروزرسانی هسته دانلود اِستارداون...",
+        )
         proc = await asyncio.create_subprocess_exec(
             sys.executable,
             "-m",
@@ -310,69 +431,92 @@ class StardownBot:
         _, stderr = await proc.communicate()
         if proc.returncode == 0:
             await status_msg.edit_text(
-                "✅ هسته دانلود استارداون با موفقیت به آخرین نسخه بروزرسانی شد.\n"
+                "✅ هسته دانلود اِستارداون با موفقیت به آخرین نسخه بروزرسانی شد.\n"
                 "🔄 بات به‌صورت خودکار در حال راه‌اندازی مجدد است..."
             )
+
             async def _delayed_restart() -> None:
                 await asyncio.sleep(1.5)
                 os._exit(0)
+
             asyncio.create_task(_delayed_restart())
         else:
             logger.warning("Core update failed: %s", stderr.decode("utf-8", errors="ignore")[-300:])
             await status_msg.edit_text("⚠️ بروزرسانی هسته با خطا مواجه شد. لطفاً اتصال اینترنت سرور را بررسی کنید.")
 
+    async def cmd_update_core(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not update.effective_message or not update.effective_user or not update.effective_chat:
+            return
+        if not self._is_admin(update.effective_user.id):
+            return
+        await self._run_core_update(context.bot, update.effective_chat.id)
+
     async def handle_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         msg = update.effective_message
         chat = update.effective_chat
         user = update.effective_user
-        if not msg or not chat or not user:
-            return
-
-        text = msg.text or msg.caption or ""
-        if not text:
+        if not msg or not chat:
             return
 
         is_group = chat.type in {ChatType.GROUP, ChatType.SUPERGROUP}
-        match = URL_REGEX.search(text)
+        url = extract_first_url(msg)
 
         if is_group:
-            if not match or not self.settings.group_auto_download:
+            if not url or not self.settings.group_auto_download:
                 return
-            if not self._is_authorized(user.id):
+            user_id = user.id if user else 0
+            if self.settings.access_policy == "whitelist" and user_id and not self._is_authorized(user_id):
                 return
+
+            logger.info("Group link detected in chat=%s url=%s", chat.id, url)
+            title_hint = "در حال دریافت بهترین کیفیت..."
+            if not is_likely_media_url(url):
+                # Silently verify unknown web URLs before posting in a group so casual links never spam
+                try:
+                    info = await self.extractor.probe(url)
+                    title_hint = info.title
+                except Exception as exc:
+                    if is_unsupported_media_error(exc):
+                        return
+                    logger.debug("Silent group probe skipped for %s: %s", url, exc)
+                    return
+
+            thread_id = msg.message_thread_id if getattr(msg, "is_topic_message", False) else None
             await self._execute_download(
                 bot=context.bot,
                 chat_id=chat.id,
-                url=match.group(0),
+                url=url,
                 preset="best",
-                title_hint="در حال دریافت بهترین کیفیت...",
+                title_hint=title_hint,
                 is_private=False,
                 reply_to_message_id=msg.message_id,
+                message_thread_id=thread_id,
                 silent_on_unsupported=True,
                 delete_status_on_done=True,
             )
             return
 
         # Private chat flow
+        if not user:
+            return
         if not self._is_authorized(user.id):
             await msg.reply_text("دسترسی شما به این بات محدود شده است.")
             return
         if not await self._check_force_join(update, context):
             return
-        if not match:
+        if not url:
             await msg.reply_text("لطفاً یک لینک معتبر و کامل ارسال کنید تا دانلود آن شروع شود.")
             return
 
-        url = match.group(0)
         probe_data = {
             "stage": "probing",
-            "title": "در حال بررسی لینک...",
-            "quality": "خودکار",
-            "pct": 12,
+            "title": "در حال اسکن لینک ارسالی...",
+            "quality": "تحلیل هوشمند",
+            "pct": 18,
             "speed": "—",
             "eta": "—",
             "size": "—",
-            "detail": "در حال دریافت اطلاعات رسانه...",
+            "detail": "در حال دریافت مشخصات و کیفیت‌های موجود...",
         }
         probe_handle = await self.widgets.send(
             context.bot,
@@ -403,15 +547,20 @@ class StardownBot:
                 probe_handle,
                 err_data,
                 render_progress_fallback_html(err_data),
+                force=True,
             )
             return
 
         req_id = uuid.uuid4().hex[:10]
         dur_text = format_duration_persian(info.duration)
+        res_text = format_resolution_persian(info.max_height)
+        views_text = format_compact_count_persian(info.view_count)
+        likes_text = format_compact_count_persian(info.like_count)
+        est_size_text = format_bytes_human(info.est_size_bytes) if info.est_size_bytes > 0 else ""
 
         keyboard = InlineKeyboardMarkup(
             [
-                [InlineKeyboardButton("⚡ دانلود فوری (بهترین کیفیت)", callback_data=f"dl:{req_id}:best")],
+                [InlineKeyboardButton("⚡️ دانلود فوری (بهترین کیفیت)", callback_data=f"dl:{req_id}:best")],
                 [
                     InlineKeyboardButton("🎬 کیفیت ۱۰۸۰ (فول اچ‌دی)", callback_data=f"dl:{req_id}:1080"),
                     InlineKeyboardButton("🎬 کیفیت ۷۲۰ (اچ‌دی)", callback_data=f"dl:{req_id}:720"),
@@ -424,11 +573,19 @@ class StardownBot:
             ]
         )
 
+        meta_summary = views_text or est_size_text or "آماده دریافت"
         preview_data = {
             "title": info.title,
             "platform": info.platform,
+            "emoji": platform_emoji(info.platform),
             "uploader": info.uploader,
             "duration": dur_text,
+            "resolution": res_text,
+            "views": views_text,
+            "likes": likes_text,
+            "upload_date": info.upload_date,
+            "est_size": est_size_text,
+            "meta": meta_summary,
         }
         await self.widgets.delete(context.bot, probe_handle)
         preview_handle = await self.widgets.send(
@@ -453,9 +610,9 @@ class StardownBot:
         query = update.callback_query
         if not query or not query.data or not query.from_user:
             return
-        await query.answer()
 
         if query.data == "ui:help" and query.message:
+            await query.answer()
             await self._send_help_card(
                 context.bot,
                 query.message.chat_id,
@@ -464,6 +621,43 @@ class StardownBot:
             )
             return
 
+        if query.data == "ui:admin" or query.data.startswith("adm:"):
+            if not self._is_admin(query.from_user.id):
+                await query.answer("این بخش فقط برای ادمین فعال است.", show_alert=True)
+                return
+            await query.answer()
+            chat_id = query.message.chat_id if query.message else query.from_user.id
+            is_private = (query.message.chat.type == ChatType.PRIVATE) if query.message else True
+            if query.data == "ui:admin":
+                await self._send_admin_panel(context.bot, chat_id, is_private=is_private)
+            elif query.data == "adm:toggle_group":
+                self.settings.group_auto_download = not self.settings.group_auto_download
+                if query.message:
+                    data = self._stats_payload()
+                    try:
+                        await query.edit_message_text(
+                            text=render_stats_fallback_html(data),
+                            parse_mode=ParseMode.HTML,
+                            reply_markup=self._admin_keyboard(),
+                        )
+                    except TelegramError:
+                        await self._send_admin_panel(context.bot, chat_id, is_private=is_private)
+            elif query.data == "adm:refresh":
+                if query.message:
+                    data = self._stats_payload()
+                    try:
+                        await query.edit_message_text(
+                            text=render_stats_fallback_html(data),
+                            parse_mode=ParseMode.HTML,
+                            reply_markup=self._admin_keyboard(),
+                        )
+                    except TelegramError:
+                        await self._send_admin_panel(context.bot, chat_id, is_private=is_private)
+            elif query.data == "adm:update_core":
+                await self._run_core_update(context.bot, chat_id)
+            return
+
+        await query.answer()
         parts = query.data.split(":")
         action = parts[0]
         req_id = parts[1] if len(parts) > 1 else ""
@@ -500,9 +694,39 @@ class StardownBot:
             title_hint=req.title,
             is_private=is_private,
             reply_to_message_id=None,
+            message_thread_id=None,
             silent_on_unsupported=False,
             delete_status_on_done=False,
         )
+
+    async def _send_media_file(self, bot, result, common_send: dict[str, Any]) -> None:
+        ext = result.file_path.suffix.lower()
+        send_as_audio = result.is_audio or ext in _AUDIO_EXTS
+        send_as_photo = (not send_as_audio) and ext in _PHOTO_EXTS
+        send_as_video = (not send_as_audio) and (not send_as_photo) and ext in _VIDEO_EXTS
+
+        with result.file_path.open("rb") as media_fp:
+            if send_as_audio:
+                await bot.send_audio(
+                    audio=media_fp,
+                    title=result.title,
+                    performer=result.uploader if result.uploader != "نامشخص" else None,
+                    duration=result.duration or None,
+                    **common_send,
+                )
+            elif send_as_photo:
+                await bot.send_photo(photo=media_fp, **common_send)
+            elif send_as_video:
+                await bot.send_video(
+                    video=media_fp,
+                    duration=result.duration or None,
+                    width=result.width,
+                    height=result.height,
+                    supports_streaming=True,
+                    **common_send,
+                )
+            else:
+                await bot.send_document(document=media_fp, **common_send)
 
     async def _execute_download(
         self,
@@ -514,6 +738,7 @@ class StardownBot:
         title_hint: str,
         is_private: bool,
         reply_to_message_id: int | None,
+        message_thread_id: int | None,
         silent_on_unsupported: bool,
         delete_status_on_done: bool,
     ) -> None:
@@ -521,54 +746,69 @@ class StardownBot:
         if preset == "audio":
             quality_label = AUDIO_LABELS.get(self.settings.audio_format, "فقط فایل صوتی")
 
+        current_title = title_hint
+        current_platform = ""
         init_data = {
             "stage": "downloading",
-            "title": title_hint,
+            "title": current_title,
+            "platform": current_platform,
             "quality": quality_label,
-            "pct": 5,
-            "speed": "—",
-            "eta": "—",
+            "pct": 4,
+            "speed": "در حال اتصال...",
+            "eta": "در حال محاسبه...",
             "size": "—",
-            "detail": "شروع دریافت فایل با حداکثر سرعت...",
+            "downloaded": "—",
+            "detail": "در حال دانلود با حداکثر سرعت...",
         }
-        status_handle = await self.widgets.send(
-            bot,
-            chat_id,
-            PROGRESS_WIDGET_HTML,
-            init_data,
-            render_progress_fallback_html(init_data),
-            allow_widget=is_private,
-            reply_to_message_id=reply_to_message_id,
-        )
+        status_handle: WidgetHandle | None = None
+        try:
+            status_handle = await self.widgets.send(
+                bot,
+                chat_id,
+                PROGRESS_WIDGET_HTML,
+                init_data,
+                render_progress_fallback_html(init_data),
+                allow_widget=is_private,
+                reply_to_message_id=reply_to_message_id,
+                message_thread_id=message_thread_id,
+            )
+        except TelegramError as exc:
+            logger.warning("Cannot send status message in chat=%s: %s", chat_id, exc)
+            return
 
         progress_busy = False
+        download_done = False
 
-        async def _on_progress(stage: str, pct: float, speed: str, eta: str, size_text: str) -> None:
-            nonlocal progress_busy
-            if progress_busy:
+        async def _on_progress(upd: ProgressUpdate) -> None:
+            nonlocal progress_busy, current_title, current_platform
+            if download_done or status_handle is None:
+                return
+            if upd.title:
+                current_title = upd.title
+            if upd.platform:
+                current_platform = upd.platform
+            if progress_busy and upd.stage == "downloading":
                 return
             progress_busy = True
             try:
-                detail = (
-                    "در حال دریافت فایل از سرور مبدأ..."
-                    if stage == "downloading"
-                    else "در حال ادغام و بهینه‌سازی نهایی..."
-                )
                 payload = {
-                    "stage": stage,
-                    "title": title_hint,
+                    "stage": upd.stage,
+                    "title": current_title,
+                    "platform": current_platform,
                     "quality": quality_label,
-                    "pct": pct,
-                    "speed": speed,
-                    "eta": eta,
-                    "size": size_text,
-                    "detail": detail,
+                    "pct": upd.pct,
+                    "speed": upd.speed,
+                    "eta": upd.eta,
+                    "size": upd.size_text,
+                    "downloaded": upd.downloaded_text,
+                    "detail": upd.detail,
                 }
                 await self.widgets.update(
                     bot,
                     status_handle,
                     payload,
                     render_progress_fallback_html(payload),
+                    force=(upd.stage != "downloading"),
                 )
             except TelegramError:
                 pass
@@ -577,9 +817,17 @@ class StardownBot:
 
         result = None
         try:
-            result = await self.extractor.download(url, preset, on_progress=_on_progress)
+            min_interval = 1.2 if is_private else 2.2
+            result = await self.extractor.download(
+                url,
+                preset,
+                on_progress=_on_progress,
+                min_progress_interval=min_interval,
+            )
+            download_done = True
             size_mb = result.file_size_bytes / (1024 * 1024)
             size_text = format_bytes_human(result.file_size_bytes)
+            elapsed_text = format_elapsed_persian(result.elapsed_seconds)
 
             if size_mb > self.settings.max_file_size_mb:
                 err_data = {
@@ -600,12 +848,14 @@ class StardownBot:
                     status_handle,
                     err_data,
                     render_progress_fallback_html(err_data),
+                    force=True,
                 )
                 return
 
             upload_data = {
                 "stage": "uploading",
                 "title": result.title,
+                "platform": result.platform,
                 "quality": quality_label,
                 "pct": 100,
                 "speed": "—",
@@ -618,56 +868,70 @@ class StardownBot:
                 status_handle,
                 upload_data,
                 render_progress_fallback_html(upload_data),
+                force=True,
             )
 
+            ext = result.file_path.suffix.lower()
+            is_audio_file = result.is_audio or ext in _AUDIO_EXTS
+            is_photo_file = (not is_audio_file) and ext in _PHOTO_EXTS
             try:
-                await bot.send_chat_action(
-                    chat_id=chat_id,
-                    action=ChatAction.UPLOAD_AUDIO if result.is_audio else ChatAction.UPLOAD_VIDEO,
-                )
+                action_kwargs: dict[str, Any] = {
+                    "chat_id": chat_id,
+                    "action": (
+                        ChatAction.UPLOAD_AUDIO
+                        if is_audio_file
+                        else (ChatAction.UPLOAD_PHOTO if is_photo_file else ChatAction.UPLOAD_VIDEO)
+                    ),
+                }
+                if message_thread_id is not None:
+                    action_kwargs["message_thread_id"] = message_thread_id
+                await bot.send_chat_action(**action_kwargs)
             except TelegramError:
                 pass
 
             bot_tag = await self._get_bot_mention(bot)
-            icon = "🎵" if result.is_audio else "🎬"
-            caption = f"{icon} <b>{esc(result.title[:220])}</b>\n\n📥 {esc(bot_tag)}"
+            res_tag = format_resolution_persian(result.height, result.width) or quality_label
+            caption = render_media_caption_html(
+                title=result.title,
+                platform=result.platform,
+                emoji=platform_emoji(result.platform),
+                uploader=result.uploader,
+                quality_label=quality_label if is_audio_file else res_tag,
+                duration_text=format_duration_persian(result.duration),
+                size_text=size_text,
+                elapsed_text=elapsed_text,
+                bot_tag=bot_tag,
+                is_audio=is_audio_file,
+                is_photo=is_photo_file,
+            )
+
+            common_send: dict[str, Any] = {
+                "chat_id": chat_id,
+                "caption": caption,
+                "parse_mode": ParseMode.HTML,
+                "read_timeout": 600,
+                "write_timeout": 600,
+                "connect_timeout": 60,
+                "pool_timeout": 60,
+            }
+            if reply_to_message_id is not None:
+                common_send["reply_to_message_id"] = reply_to_message_id
+            if message_thread_id is not None:
+                common_send["message_thread_id"] = message_thread_id
 
             upload_timed_out = False
             try:
-                with result.file_path.open("rb") as media_fp:
-                    if result.is_audio:
-                        await bot.send_audio(
-                            chat_id=chat_id,
-                            audio=media_fp,
-                            title=result.title,
-                            duration=result.duration or None,
-                            caption=caption,
-                            parse_mode=ParseMode.HTML,
-                            reply_to_message_id=reply_to_message_id,
-                            read_timeout=600,
-                            write_timeout=600,
-                            connect_timeout=60,
-                            pool_timeout=60,
-                        )
-                    else:
-                        await bot.send_video(
-                            chat_id=chat_id,
-                            video=media_fp,
-                            duration=result.duration or None,
-                            width=result.width,
-                            height=result.height,
-                            supports_streaming=True,
-                            caption=caption,
-                            parse_mode=ParseMode.HTML,
-                            reply_to_message_id=reply_to_message_id,
-                            read_timeout=600,
-                            write_timeout=600,
-                            connect_timeout=60,
-                            pool_timeout=60,
-                        )
+                await self._send_media_file(bot, result, common_send)
+            except BadRequest as exc:
+                low_err = str(exc).lower()
+                if "reply" in low_err or "thread" in low_err:
+                    common_send.pop("reply_to_message_id", None)
+                    if "thread" in low_err:
+                        common_send.pop("message_thread_id", None)
+                    await self._send_media_file(bot, result, common_send)
+                else:
+                    raise
             except (TimedOut, TimeoutError):
-                # Large uploads often finish on Telegram servers before the HTTP response returns;
-                # never show a false error card when the media is already being delivered.
                 upload_timed_out = True
                 logger.info(
                     "Telegram upload response timed out for %s (size=%s); media likely delivered",
@@ -675,7 +939,6 @@ class StardownBot:
                     size_text,
                 )
 
-            # Immediately purge downloaded file from server disk right after upload completes
             self.extractor.cleanup(result.work_dir, result.file_path)
 
             self.total_downloads += 1
@@ -685,16 +948,18 @@ class StardownBot:
                 done_detail = (
                     "فایل به تلگرام ارسال شد؛ ممکن است نمایش آن چند لحظه زمان ببرد."
                     if upload_timed_out
-                    else "فایل با موفقیت ارسال و از حافظه سرور پاک‌سازی شد."
+                    else ""
                 )
                 done_data = {
                     "stage": "done",
                     "title": result.title,
+                    "platform": result.platform,
                     "quality": quality_label,
                     "pct": 100,
                     "speed": "—",
                     "eta": "۰ ثانیه",
                     "size": size_text,
+                    "elapsed": elapsed_text,
                     "detail": done_detail,
                 }
                 await self.widgets.update(
@@ -702,15 +967,17 @@ class StardownBot:
                     status_handle,
                     done_data,
                     render_progress_fallback_html(done_data),
+                    force=True,
                 )
         except Exception as exc:
+            download_done = True
             if silent_on_unsupported and is_unsupported_media_error(exc):
                 await self.widgets.delete(bot, status_handle)
                 return
             logger.warning("Download/upload error for %s: %s", url, exc)
             err_data = {
                 "stage": "error",
-                "title": title_hint,
+                "title": current_title,
                 "quality": quality_label,
                 "pct": 100,
                 "speed": "—",
@@ -723,6 +990,7 @@ class StardownBot:
                 status_handle,
                 err_data,
                 render_progress_fallback_html(err_data),
+                force=True,
             )
         finally:
             if result is not None:
@@ -743,7 +1011,6 @@ class StardownBot:
 
     @staticmethod
     def _normalize_local_api_urls(raw_url: str) -> tuple[str, str]:
-        # python-telegram-bot concatenates base_url + token directly (no trailing slash)
         base = raw_url.strip().rstrip("/")
         if not base.endswith("/bot"):
             base = f"{base}/bot"
@@ -784,13 +1051,17 @@ class StardownBot:
         app = builder.build()
         app.add_handler(CommandHandler("start", self.cmd_start))
         app.add_handler(CommandHandler("help", self.cmd_help))
+        app.add_handler(CommandHandler(["dl", "download"], self.cmd_dl))
         app.add_handler(CommandHandler("stats", self.cmd_stats))
         app.add_handler(CommandHandler("group", self.cmd_group))
         app.add_handler(CommandHandler("allow", self.cmd_allow))
         app.add_handler(CommandHandler("update_core", self.cmd_update_core))
         app.add_handler(CommandHandler("update_ytdlp", self.cmd_update_core))
         app.add_handler(
-            MessageHandler((filters.TEXT | filters.CAPTION) & ~filters.COMMAND, self.handle_message)
+            MessageHandler(
+                filters.UpdateType.MESSAGE & (filters.TEXT | filters.CAPTION) & ~filters.COMMAND,
+                self.handle_message,
+            )
         )
         app.add_handler(CallbackQueryHandler(self.handle_callback))
         return app
